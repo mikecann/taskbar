@@ -73,19 +73,43 @@ final class BatteryEnergySampler {
 
     private let queue = DispatchQueue(label: "com.mikerosoft.taskbar.battery-energy", qos: .utility)
     private let lock = NSLock()
+    private let clock: () -> Date
+    private let topOutput: () -> String?
+    private let pathForPID: (Int) -> String?
     private var users: [BatteryEnergyUser] = []
+    // When `users` was measured. A failed run doesn't move it, unlike `lastSample`.
+    private var usersAt: Date?
     private var lastSample: Date?
     private var isSampling = false
 
+    init(
+        clock: @escaping () -> Date = Date.init,
+        topOutput: @escaping () -> String? = {
+            runStatsCommandOutput(
+                "/usr/bin/top",
+                arguments: ["-l", "2", "-s", "1", "-o", "power", "-n", "20", "-stats", "pid,command,power"],
+                timeout: 8
+            )
+        },
+        pathForPID: @escaping (Int) -> String? = { readStatsProcessPath(pid: $0) }
+    ) {
+        self.clock = clock
+        self.topOutput = topOutput
+        self.pathForPID = pathForPID
+    }
+
+    /// The last list, while it's recent. Reopening the panel after hours used to show the
+    /// old list (apps long since quit) until the next sample landed; "Measuring..." it is.
     var latest: [BatteryEnergyUser] {
         lock.lock()
         defer { lock.unlock() }
+        guard let usersAt, clock().timeIntervalSince(usersAt) <= 30 else { return [] }
         return users
     }
 
     func refreshIfNeeded(interval: TimeInterval = 4, onUpdate: @escaping () -> Void) {
         lock.lock()
-        if isSampling || lastSample.map({ Date().timeIntervalSince($0) < interval }) == true {
+        if isSampling || lastSample.map({ clock().timeIntervalSince($0) < interval }) == true {
             lock.unlock()
             return
         }
@@ -93,19 +117,18 @@ final class BatteryEnergySampler {
         lock.unlock()
 
         queue.async { [weak self] in
-            let output = runStatsCommandOutput(
-                "/usr/bin/top",
-                arguments: ["-l", "2", "-s", "1", "-o", "power", "-n", "20", "-stats", "pid,command,power"],
-                timeout: 8
-            )
-            let users = output.map {
-                batteryEnergyUsers(fromTopOutput: $0, ownPID: -1, pathForPID: readStatsProcessPath)
+            guard let self else { return }
+            let users = self.topOutput().map {
+                batteryEnergyUsers(fromTopOutput: $0, ownPID: -1, pathForPID: self.pathForPID)
                     .filter { $0.name != "top" }
             }
-            guard let self else { return }
             self.lock.lock()
-            if let users { self.users = users }
-            self.lastSample = Date()
+            let now = self.clock()
+            if let users {
+                self.users = users
+                self.usersAt = now
+            }
+            self.lastSample = now
             self.isSampling = false
             self.lock.unlock()
             DispatchQueue.main.async(execute: onUpdate)

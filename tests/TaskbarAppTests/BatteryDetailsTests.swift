@@ -294,6 +294,45 @@ final class BatteryEnergyUsersTests: XCTestCase {
 }
 
 
+final class BatteryEnergySamplerTests: XCTestCase {
+    private let topOutput = """
+    PID    COMMAND          POWER
+    1      launchd          0.0
+    PID    COMMAND          POWER
+    501    Foo              12.5
+    """
+
+    private func sample(_ sampler: BatteryEnergySampler) {
+        let sampled = expectation(description: "sampled")
+        sampler.refreshIfNeeded { sampled.fulfill() }
+        wait(for: [sampled], timeout: 2)
+    }
+
+    // Reopening the battery panel after hours showed the old "Using energy" list (apps
+    // long since quit) until the next sample landed about two seconds later.
+    func testAnOldEnergyListIsNotShownAsCurrent() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        var output: String? = topOutput
+        let sampler = BatteryEnergySampler(clock: { now }, topOutput: { output }, pathForPID: { _ in nil })
+
+        sample(sampler)
+        XCTAssertEqual(sampler.latest.map(\.name), ["Foo"])
+
+        now = now.addingTimeInterval(3 * 3600)
+        XCTAssertEqual(sampler.latest, [], "Measuring... until a fresh sample is in")
+
+        // A failed sample doesn't make the old rows current again.
+        output = nil
+        sample(sampler)
+        XCTAssertEqual(sampler.latest, [])
+
+        output = topOutput
+        now = now.addingTimeInterval(5)
+        sample(sampler)
+        XCTAssertEqual(sampler.latest.map(\.name), ["Foo"])
+    }
+}
+
 final class BatteryPopoverRenderTests: XCTestCase {
     /// Draws the popover offscreen. With BATTERY_POPOVER_SNAPSHOT set to a folder, it uses
     /// the real battery and writes PNGs there for eyeballing the layout.
