@@ -37,20 +37,42 @@ func processArguments(pid: pid_t) -> [String]? {
     return arguments
 }
 
+/// When a process started, in microseconds since 1970, or nil if it can't be read.
+func processStartTime(pid: pid_t) -> UInt64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+}
+
 /// Remembers which processes are the agent Chrome, so each is looked up once.
 final class AgentChromeProcesses {
     static let shared = AgentChromeProcesses()
-    private var known: [pid_t: Bool] = [:]
+    private var known: [pid_t: (answer: Bool, startTime: UInt64?)] = [:]
     private let lock = NSLock()
+    private let arguments: (pid_t) -> [String]?
+    private let startTime: (pid_t) -> UInt64?
+
+    init(
+        arguments: @escaping (pid_t) -> [String]? = { processArguments(pid: $0) },
+        startTime: @escaping (pid_t) -> UInt64? = { processStartTime(pid: $0) }
+    ) {
+        self.arguments = arguments
+        self.startTime = startTime
+    }
 
     func contains(_ pid: pid_t) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if let answer = known[pid] { return answer }
-        let answer = processArguments(pid: pid).map(isAgentChromeArguments) ?? false
-        // A pid can be reused once its process exits; keep the table small.
+        // Pids come round again within minutes on a busy Mac, so an answer only stands while
+        // the pid still belongs to the process that had it when we asked. A restarted agent
+        // Chrome on a pid remembered as "not the agent" brought its blank button back.
+        let started = startTime(pid)
+        if let entry = known[pid], entry.startTime == started { return entry.answer }
+        let answer = arguments(pid).map(isAgentChromeArguments) ?? false
+        // Keep the table small: entries for exited processes are never asked about again.
         if known.count > 512 { known.removeAll() }
-        known[pid] = answer
+        known[pid] = (answer, started)
         return answer
     }
 }
