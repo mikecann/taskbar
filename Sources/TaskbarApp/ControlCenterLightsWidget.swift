@@ -76,8 +76,8 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
     private var endpoints: [String: ControlCenterLightEndpoint] = [:]
     private var powerStates: [String: Bool] = [:]
     private var isBusy = false
-    // Goes up when a change starts and when it finishes. A read that started before either
-    // knows less than the change does, so its answer is dropped.
+    // Goes up when a change starts and when it finishes, and when a light goes away. A read
+    // that started before any of those knows less, so its answer is dropped.
     private var powerGeneration = 0
     private var isRefreshing = false
     private var hasStarted = false
@@ -128,27 +128,33 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
         }
     }
 
-    /// Re-reads every light. `completion` runs on a background queue once the result is in.
+    /// Re-reads every light. `completion` runs on a background queue once the result is in,
+    /// never on the caller's thread or the controller's own queue, so it can read snapshot().
     func refresh(completion: @escaping () -> Void = {}) {
+        let finish = { DispatchQueue.global(qos: .utility).async(execute: completion) }
         let read = stateQueue.sync { () -> (endpoints: [ControlCenterLightEndpoint], generation: Int)? in
-            // One at a time, so an older read can't land after a newer one.
-            guard !isRefreshing else { return nil }
+            // One at a time, so an older read can't land after a newer one. None during a
+            // change either: its answer would be thrown away, and it would hold up the next.
+            guard !isRefreshing, !isBusy else { return nil }
             isRefreshing = true
             return (Array(endpoints.values), powerGeneration)
         }
         guard let read else {
-            completion()
+            finish()
             return
         }
         fetchPowerStates(from: read.endpoints) { [weak self] states in
-            guard let self else { return }
+            guard let self else {
+                finish()
+                return
+            }
             self.stateQueue.async {
                 self.isRefreshing = false
                 // A slow read used to land after Mike flipped the switch and flip it back.
                 if self.readIsCurrent(read.generation) {
                     self.powerStates = states
                 }
-                completion()
+                finish()
             }
         }
     }
@@ -247,6 +253,8 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
         stateQueue.async { [weak self] in
             self?.endpoints.removeValue(forKey: service.name)
             self?.powerStates.removeValue(forKey: service.name)
+            // A read that's still out would put it back.
+            self?.powerGeneration += 1
         }
     }
 

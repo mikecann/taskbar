@@ -247,4 +247,90 @@ final class ControlCenterLightsControllerTests: XCTestCase {
         wait(for: [third], timeout: 2)
         XCTAssertEqual(light.reads, 3, "reads carry on once the first is back")
     }
+
+    func testARefreshCompletionCanReadTheLightsAndNeverRunsOnTheCaller() {
+        let light = FakeLight()
+        let controller = controller(for: light)
+
+        let done = expectation(description: "refresh")
+        var couldRead = false
+        controller.refresh {
+            // Run on the controller's own queue, this would block every read of the lights
+            // until it returned, and a snapshot() inside it would deadlock.
+            let read = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                _ = controller.snapshot()
+                read.signal()
+            }
+            couldRead = read.wait(timeout: .now() + 0.5) == .success
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 3)
+        XCTAssertTrue(couldRead)
+
+        // One that's skipped because another is out answers later, not inside the call.
+        light.holdReads(true)
+        let held = expectation(description: "held refresh")
+        controller.refresh { held.fulfill() }
+        let skipped = expectation(description: "skipped refresh")
+        var ranInline = true
+        controller.refresh {
+            ranInline = Thread.isMainThread
+            skipped.fulfill()
+        }
+        wait(for: [skipped], timeout: 2)
+        XCTAssertFalse(ranInline)
+
+        light.holdReads(false)
+        light.releaseHeldReads()
+        wait(for: [held], timeout: 2)
+    }
+
+    // A read started mid-switch is thrown away when the switch finishes, and while it was
+    // out it blocked the next refresh that would have counted.
+    func testNoReadStartsWhileASwitchIsGoing() {
+        let light = FakeLight()
+        let controller = controller(for: light)
+        XCTAssertEqual(light.reads, 1)
+
+        light.holdReads(true)
+        let switched = expectation(description: "the lights are on")
+        controller.setAll(true) { _ in switched.fulfill() }
+        XCTAssertEqual(light.reads, 2, "the switch reads the lights first")
+        XCTAssertTrue(controller.snapshot().isBusy)
+
+        let skipped = expectation(description: "refresh during the switch")
+        controller.refresh { skipped.fulfill() }
+        XCTAssertEqual(light.reads, 2)
+
+        light.holdReads(false)
+        light.releaseHeldReads()
+        wait(for: [switched, skipped], timeout: 2)
+
+        let next = expectation(description: "refresh after the switch")
+        controller.refresh { next.fulfill() }
+        wait(for: [next], timeout: 2)
+        XCTAssertEqual(light.reads, 3)
+        XCTAssertEqual(controller.snapshot().onCount, 1)
+    }
+
+    func testARemovedLightIsNotPutBackByAReadThatWasOut() {
+        let light = FakeLight()
+        let controller = controller(for: light)
+
+        light.holdReads(true)
+        let landed = expectation(description: "the slow read lands")
+        controller.refresh { landed.fulfill() }
+        controller.netServiceBrowser(
+            NetServiceBrowser(),
+            didRemove: NetService(domain: "local.", type: "_elg._tcp.", name: "Key Light"),
+            moreComing: false
+        )
+        light.holdReads(false)
+        light.releaseHeldReads()
+        wait(for: [landed], timeout: 2)
+
+        XCTAssertEqual(controller.snapshot().discoveredCount, 0)
+        XCTAssertEqual(controller.snapshot().reachableCount, 0, "the light that went away stays gone")
+    }
 }
