@@ -1124,6 +1124,58 @@ final class TaskbarStatsSamplerTests: XCTestCase {
         XCTAssertTrue(sampler.snapshot(now: Date(timeIntervalSince1970: 1_061)).processes.isEmpty)
     }
 
+    // Root daemons only come from `ps`. When one `ps` run failed, they dropped out of the
+    // baseline, and next time each one showed its whole lifetime of CPU as if it were new.
+    func testAFailedPsRunDoesNotMakeRootDaemonsShowTheirLifetimeCPU() {
+        let queue = DispatchQueue(label: "TaskbarStatsSamplerTests.failedPs")
+        var psOutputs: [String?] = [
+            "20 1 10:00.00 100 /usr/sbin/rootd\n",
+            nil,
+            "20 1 10:00.03 100 /usr/sbin/rootd\n"
+        ]
+        var gitSeconds = 1.0
+        let sampler = TaskbarStatsSampler(
+            commandOutput: { executable, _ in
+                guard executable == "/bin/ps", !psOutputs.isEmpty else { return nil }
+                return psOutputs.removeFirst()
+            },
+            backgroundQueue: queue,
+            cpuTickReader: { nil },
+            memoryReader: { nil },
+            networkCounterReader: { nil },
+            processorCount: 4,
+            processUsageReader: { _ in nil },
+            processLister: {
+                StatsLocalProcessList(
+                    readings: [StatsProcessReading(
+                        pid: 10,
+                        parentPID: 1,
+                        cpuSeconds: gitSeconds,
+                        memoryBytes: 100,
+                        executablePath: "/usr/bin/git"
+                    )],
+                    unreadablePIDs: [20]
+                )
+            },
+            processDetailReader: { _, _ in nil }
+        )
+
+        _ = sampler.snapshot(now: Date(timeIntervalSince1970: 1_000), demand: [.processes])
+        queue.sync {}
+        gitSeconds = 1.3
+        _ = sampler.snapshot(now: Date(timeIntervalSince1970: 1_003), demand: [.processes])
+        queue.sync {}
+        gitSeconds = 1.6
+        _ = sampler.snapshot(now: Date(timeIntervalSince1970: 1_006), demand: [.processes])
+        queue.sync {}
+        let rows = sampler.snapshot(now: Date(timeIntervalSince1970: 1_007)).processes
+        let byName = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0) })
+
+        // 0.03 s over the six seconds since the last good capture, not ten minutes.
+        XCTAssertEqual(byName["rootd"]?.cpuPercent ?? -1, 0.03 / 6 * 100, accuracy: 0.01)
+        XCTAssertEqual(byName["git"]?.cpuPercent ?? -1, 0.6 / 6 * 100, accuracy: 0.01)
+    }
+
     func testStatsCPUTimeParsesPsTimeColumn() {
         XCTAssertEqual(parseStatsCPUTime("0:04.21") ?? 0, 4.21, accuracy: 0.0001)
         XCTAssertEqual(parseStatsCPUTime("697:03.27") ?? 0, 41_823.27, accuracy: 0.0001)

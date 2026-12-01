@@ -1342,12 +1342,24 @@ final class TaskbarStatsSampler {
             var usage: [Int: StatsProcessUsage] = [:]
             let readings: [StatsProcessReading]
             if let local = self.processLister() {
-                // ps is setuid root, so it can still read the processes libproc refused.
-                let pidList = local.unreadablePIDs.map(String.init).joined(separator: ",")
-                let others = local.unreadablePIDs.isEmpty ? [] : (self.commandOutput(
-                    "/bin/ps",
-                    ["-o", "pid=,ppid=,time=,rss=,comm=", "-p", pidList]
-                ).map(parseStatsProcessReadings) ?? [])
+                var others: [StatsProcessReading] = []
+                if !local.unreadablePIDs.isEmpty {
+                    // ps is setuid root, so it can still read the processes libproc refused.
+                    let pidList = local.unreadablePIDs.map(String.init).joined(separator: ",")
+                    guard let output = self.commandOutput(
+                        "/bin/ps",
+                        ["-o", "pid=,ppid=,time=,rss=,comm=", "-p", pidList]
+                    ) else {
+                        // Without them the root daemons would drop out of the baseline, and
+                        // next time each would show its whole lifetime of CPU as new. Skip this
+                        // one; the next capture measures from the last good one.
+                        self.lock.lock()
+                        self.isRefreshingProcesses = false
+                        self.lock.unlock()
+                        return
+                    }
+                    others = parseStatsProcessReadings(output)
+                }
                 readings = local.readings + others
             } else {
                 readings = (self.commandOutput("/bin/ps", ["-axo", "pid=,ppid=,time=,rss=,comm="])
