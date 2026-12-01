@@ -8,8 +8,20 @@ final class SingleInstance {
         self.fileDescriptor = fileDescriptor
     }
 
-    static func acquire() -> SingleInstance? {
-        let path = "/tmp/mikerosoft-taskbar.lock"
+    // Not /tmp: macOS's daily tmp cleaner deleted the lock file there from under the running
+    // bar after a few days, and then a second launch wasn't refused.
+    static var defaultLockPath: String {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Mikerosoft Taskbar", isDirectory: true)
+            .appendingPathComponent("taskbar.lock")
+            .path
+    }
+
+    static func acquire(path: String = defaultLockPath) -> SingleInstance? {
+        try? FileManager.default.createDirectory(
+            atPath: (path as NSString).deletingLastPathComponent,
+            withIntermediateDirectories: true
+        )
         let fd = open(path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
         guard fd >= 0 else {
             log("failed to open taskbar lock at \(path)")
