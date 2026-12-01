@@ -980,6 +980,43 @@ final class TaskbarStatsSamplerTests: XCTestCase {
         XCTAssertEqual(closed.networkProcesses.count, 2)
     }
 
+    // Only a stats tile drawing used to stop nettop. With the popover closed and no tile
+    // drawing (fullscreen on the only display, Show Stats turned off), it ran on at about
+    // 30% of a core. Closing the popover now checks again a few seconds later.
+    func testNetworkStreamStopsAfterThePopoverClosesEvenWithNoTileDrawing() {
+        final class FakeStream: StatsNetworkStream {
+            var stopped = false
+            func stop() { stopped = true }
+        }
+        let stream = FakeStream()
+        var starts = 0
+        let sampler = TaskbarStatsSampler(
+            commandOutput: { _, _ in nil },
+            cpuTickReader: { nil },
+            memoryReader: { nil },
+            networkCounterReader: { nil },
+            processLister: { nil },
+            networkStreamFactory: { _ in
+                starts += 1
+                return stream
+            },
+            processDetailReader: { _, _ in nil }
+        )
+
+        _ = sampler.snapshot(now: Date(timeIntervalSince1970: 1_000), demand: [.networkProcesses])
+        XCTAssertEqual(starts, 1)
+
+        sampler.stopNetworkStreamIfIdle(now: Date(timeIntervalSince1970: 1_003))
+        XCTAssertFalse(stream.stopped, "reopening within a few seconds still finds it running")
+
+        sampler.stopNetworkStreamIfIdle(now: Date(timeIntervalSince1970: 1_006))
+        XCTAssertTrue(stream.stopped)
+
+        // Opening it again starts a new one, as after a tile-driven stop.
+        _ = sampler.snapshot(now: Date(timeIntervalSince1970: 1_011), demand: [.networkProcesses])
+        XCTAssertEqual(starts, 2)
+    }
+
     func testWarmProcessesFillTheListBeforeThePopoverOpens() {
         let queue = DispatchQueue(label: "TaskbarStatsSamplerTests.warmProcesses")
         var psOutput = "10 1 0:10.00 100 /usr/bin/git\n"

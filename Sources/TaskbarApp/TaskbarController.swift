@@ -900,6 +900,9 @@ final class TaskbarController: NSObject {
     }
 
     private func closeStatsPopover() {
+        if statsPopoverPanel != nil {
+            TaskbarStatsSampler.shared.stopNetworkStreamOnceIdle()
+        }
         statsPopoverPanel?.close()
         statsPopoverPanel = nil
         statsPopoverKind = nil

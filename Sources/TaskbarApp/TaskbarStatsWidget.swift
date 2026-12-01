@@ -920,10 +920,8 @@ final class TaskbarStatsSampler {
                 lastNetworkStreamAttempt = now
                 shouldStartNetworkStream = true
             }
-        } else if networkStream != nil, now.timeIntervalSince(lastNetworkDemand) > 5 {
-            // Keep the last rows: they're what the popover shows if it opens again soon.
-            networkStream?.stop()
-            networkStream = nil
+        } else {
+            stopIdleNetworkStreamLocked(now: now)
         }
 
         if shouldRefreshGPU {
@@ -1028,6 +1026,29 @@ final class TaskbarStatsSampler {
         )
 
         return snapshot
+    }
+
+    /// Stops the streaming nettop if nothing has asked for network rows for a few seconds.
+    func stopNetworkStreamIfIdle(now: Date = Date()) {
+        lock.lock()
+        stopIdleNetworkStreamLocked(now: now)
+        lock.unlock()
+    }
+
+    /// For when a widget panel closes. Only a stats tile drawing used to stop nettop, so with
+    /// none drawing (fullscreen on the only display, Show Stats turned off) it ran on at about
+    /// 30% of a core. Not straight away: reopening within a few seconds should still find it.
+    func stopNetworkStreamOnceIdle() {
+        backgroundQueue.asyncAfter(deadline: .now() + 6) { [weak self] in
+            self?.stopNetworkStreamIfIdle()
+        }
+    }
+
+    private func stopIdleNetworkStreamLocked(now: Date) {
+        guard networkStream != nil, now.timeIntervalSince(lastNetworkDemand) > 5 else { return }
+        // Keep the last rows: they're what the popover shows if it opens again soon.
+        networkStream?.stop()
+        networkStream = nil
     }
 
     private func refreshDemandedSubprocesses(
