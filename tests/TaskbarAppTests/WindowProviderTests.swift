@@ -607,6 +607,42 @@ final class WindowProviderTests: XCTestCase {
         )
     }
 
+    // The app moved (to /Applications, or an updater renamed it) but kept its bundle ID.
+    // Clicking its pin used to do nothing at all.
+    func testPinnedAppWhoseStoredPathIsGoneLaunchesByBundleID() {
+        let moved = URL(fileURLWithPath: "/Applications/Foo.app")
+
+        XCTAssertEqual(
+            launchTargetURL(
+                appPath: "/Users/mike/Applications/Foo.app",
+                bundleID: "com.example.foo",
+                fileExists: { _ in false },
+                urlForBundleID: { $0 == "com.example.foo" ? moved : nil }
+            ),
+            moved
+        )
+    }
+
+    func testPinnedAppLaunchesFromItsStoredPathWhileItIsThere() {
+        let stored = "/Users/mike/Applications/Foo.app"
+
+        XCTAssertEqual(
+            launchTargetURL(
+                appPath: stored,
+                bundleID: "com.example.foo",
+                fileExists: { $0 == stored },
+                urlForBundleID: { _ in URL(fileURLWithPath: "/Applications/Foo.app") }
+            ),
+            URL(fileURLWithPath: stored)
+        )
+        // Nothing better to go on: the stored path is still tried, so the failure is logged.
+        XCTAssertEqual(
+            launchTargetURL(appPath: stored, bundleID: "", fileExists: { _ in false }, urlForBundleID: { _ in nil }),
+            URL(fileURLWithPath: stored)
+        )
+        XCTAssertNil(launchTargetURL(appPath: "", bundleID: "", fileExists: { _ in true }, urlForBundleID: { _ in nil }))
+    }
+
     func testApplicationWindowHeuristicRefusesKnownWindowIDMismatch() {
         let itemWindowIDs = [101]
         let staleCandidateWindowIDs = [202, 303]

@@ -171,21 +171,43 @@ func forceQuitApplication(pid: pid_t) -> Bool {
 
 func launchApplication(appPath: String, bundleID: String) -> Bool {
     let workspace = NSWorkspace.shared
-
-    if !appPath.isEmpty {
-        let url = URL(fileURLWithPath: appPath)
-        workspace.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-        return true
-    }
-
-    guard !bundleID.isEmpty,
-          let url = workspace.urlForApplication(withBundleIdentifier: bundleID)
-    else {
+    guard let url = launchTargetURL(
+        appPath: appPath,
+        bundleID: bundleID,
+        fileExists: { FileManager.default.fileExists(atPath: $0) },
+        urlForBundleID: { workspace.urlForApplication(withBundleIdentifier: $0) }
+    ) else {
         return false
     }
 
-    workspace.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    if !appPath.isEmpty, url.path != URL(fileURLWithPath: appPath).path {
+        log("launch: \(appPath) is gone, opening \(bundleID) from \(url.path)")
+    }
+    workspace.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+        if let error {
+            log("launch failed for \(url.path): \(error.localizedDescription)")
+        }
+    }
     return true
+}
+
+/// Where a pinned app launches from: its stored path while the app is still there, else
+/// wherever its bundle ID lives now. Apps get moved or renamed by updaters and keep their
+/// bundle ID, and clicking the pin of one used to do nothing at all.
+func launchTargetURL(
+    appPath: String,
+    bundleID: String,
+    fileExists: (String) -> Bool,
+    urlForBundleID: (String) -> URL?
+) -> URL? {
+    if !appPath.isEmpty, fileExists(appPath) {
+        return URL(fileURLWithPath: appPath)
+    }
+    if !bundleID.isEmpty, let url = urlForBundleID(bundleID) {
+        return url
+    }
+    // Nothing better to go on: try the stored path anyway, so the failure gets logged.
+    return appPath.isEmpty ? nil : URL(fileURLWithPath: appPath)
 }
 
 func collectWindowRecords(screens: [ScreenInfo], includeMinimized: Bool = false) -> [WindowRecord] {
