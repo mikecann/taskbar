@@ -60,23 +60,46 @@ func controlCenterLightsToggleTarget(for states: [Bool]) -> Bool? {
     return !states.allSatisfy { $0 }
 }
 
+/// Reads whether one light is on (nil when it doesn't answer).
+typealias ControlCenterLightFetch = (ControlCenterLightEndpoint, @escaping (Bool?) -> Void) -> Void
+/// Turns one light on or off (true when it took).
+typealias ControlCenterLightSend = (ControlCenterLightEndpoint, Bool, @escaping (Bool) -> Void) -> Void
+
 final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     static let shared = ControlCenterLightsController()
 
     private let browser = NetServiceBrowser()
-    private let session: URLSession
+    private let fetchLight: ControlCenterLightFetch
+    private let sendLight: ControlCenterLightSend
     private let stateQueue = DispatchQueue(label: "com.mikerosoft.taskbar.control-center-lights")
     private var services: [String: NetService] = [:]
     private var endpoints: [String: ControlCenterLightEndpoint] = [:]
     private var powerStates: [String: Bool] = [:]
     private var isBusy = false
+    // Goes up when a change starts and when it finishes. A read that started before either
+    // knows less than the change does, so its answer is dropped.
+    private var powerGeneration = 0
+    private var isRefreshing = false
     private var hasStarted = false
 
-    override init() {
+    override convenience init() {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 2
         configuration.timeoutIntervalForResource = 3
-        session = URLSession(configuration: configuration)
+        let session = URLSession(configuration: configuration)
+        self.init(
+            fetchLight: { endpoint, completion in
+                fetchControlCenterLightPowerState(session: session, endpoint: endpoint, completion: completion)
+            },
+            sendLight: { endpoint, isOn, completion in
+                sendControlCenterLightPowerState(session: session, endpoint: endpoint, isOn: isOn, completion: completion)
+            }
+        )
+    }
+
+    init(fetchLight: @escaping ControlCenterLightFetch, sendLight: @escaping ControlCenterLightSend) {
+        self.fetchLight = fetchLight
+        self.sendLight = sendLight
         super.init()
         browser.delegate = self
     }
@@ -105,13 +128,34 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
         }
     }
 
-    func refresh() {
-        let currentEndpoints = stateQueue.sync { Array(endpoints.values) }
-        fetchPowerStates(from: currentEndpoints) { [weak self] states in
-            self?.stateQueue.async {
-                self?.powerStates = states
+    /// Re-reads every light. `completion` runs on a background queue once the result is in.
+    func refresh(completion: @escaping () -> Void = {}) {
+        let read = stateQueue.sync { () -> (endpoints: [ControlCenterLightEndpoint], generation: Int)? in
+            // One at a time, so an older read can't land after a newer one.
+            guard !isRefreshing else { return nil }
+            isRefreshing = true
+            return (Array(endpoints.values), powerGeneration)
+        }
+        guard let read else {
+            completion()
+            return
+        }
+        fetchPowerStates(from: read.endpoints) { [weak self] states in
+            guard let self else { return }
+            self.stateQueue.async {
+                self.isRefreshing = false
+                // A slow read used to land after Mike flipped the switch and flip it back.
+                if self.readIsCurrent(read.generation) {
+                    self.powerStates = states
+                }
+                completion()
             }
         }
+    }
+
+    /// Whether a read that started at `generation` still knows best. Call on `stateQueue`.
+    private func readIsCurrent(_ generation: Int) -> Bool {
+        !isBusy && powerGeneration == generation
     }
 
     func toggleAll(completion: @escaping (Bool?) -> Void = { _ in }) {
@@ -141,6 +185,7 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
             guard !isBusy else { return nil }
             guard !endpoints.isEmpty else { return [] }
             isBusy = true
+            powerGeneration += 1
             return Array(endpoints.values)
         }
         guard let currentEndpoints else {
@@ -174,6 +219,7 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
                     for id in updatedIDs {
                         self.powerStates[id] = target
                     }
+                    self.powerGeneration += 1
                     self.isBusy = false
                     onFinish()
                 }
@@ -206,17 +252,23 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
 
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard let host = sender.hostName, sender.port > 0 else { return }
-        let endpoint = ControlCenterLightEndpoint(id: sender.name, host: host, port: sender.port)
-        stateQueue.async { [weak self] in
-            self?.endpoints[sender.name] = endpoint
+        useEndpoint(ControlCenterLightEndpoint(id: sender.name, host: host, port: sender.port))
+        log("Control Center Lights discovered \(sender.name) at \(host):\(sender.port)")
+    }
+
+    /// Adds a light found on the network and reads whether it's on.
+    func useEndpoint(_ endpoint: ControlCenterLightEndpoint) {
+        let generation = stateQueue.sync { () -> Int in
+            endpoints[endpoint.id] = endpoint
+            return powerGeneration
         }
-        fetchPowerState(from: endpoint) { [weak self] state in
+        fetchLight(endpoint) { [weak self] state in
             guard let state else { return }
             self?.stateQueue.async {
-                self?.powerStates[endpoint.id] = state
+                guard let self, self.readIsCurrent(generation) else { return }
+                self.powerStates[endpoint.id] = state
             }
         }
-        log("Control Center Lights discovered \(sender.name) at \(host):\(sender.port)")
     }
 
     func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
@@ -233,7 +285,7 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
 
         for endpoint in endpoints {
             group.enter()
-            fetchPowerState(from: endpoint) { state in
+            fetchLight(endpoint) { state in
                 if let state {
                     resultQueue.sync { states[endpoint.id] = state }
                 }
@@ -245,58 +297,71 @@ final class ControlCenterLightsController: NSObject, NetServiceBrowserDelegate, 
         }
     }
 
-    private func fetchPowerState(
-        from endpoint: ControlCenterLightEndpoint,
-        completion: @escaping (Bool?) -> Void
-    ) {
-        var request = URLRequest(url: endpoint.lightsURL)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        session.dataTask(with: request) { data, response, error in
-            guard error == nil,
-                  let response = response as? HTTPURLResponse,
-                  response.statusCode == 200,
-                  let data,
-                  let state = try? controlCenterLightPowerState(from: data)
-            else {
-                completion(nil)
-                return
-            }
-            completion(state)
-        }.resume()
-    }
-
     private func setPower(
         _ isOn: Bool,
         on endpoints: [ControlCenterLightEndpoint],
         completion: @escaping (Set<String>) -> Void
     ) {
-        guard let body = try? controlCenterLightPowerRequestData(isOn: isOn) else {
-            completion([])
-            return
-        }
-
         let group = DispatchGroup()
         let resultQueue = DispatchQueue(label: "com.mikerosoft.taskbar.control-center-lights.put")
         var updatedIDs = Set<String>()
         for endpoint in endpoints {
             group.enter()
-            var request = URLRequest(url: endpoint.lightsURL)
-            request.httpMethod = "PUT"
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            session.dataTask(with: request) { _, response, error in
-                if error == nil,
-                   let response = response as? HTTPURLResponse,
-                   response.statusCode == 200 {
+            sendLight(endpoint, isOn) { succeeded in
+                if succeeded {
                     _ = resultQueue.sync { updatedIDs.insert(endpoint.id) }
                 }
                 group.leave()
-            }.resume()
+            }
         }
         group.notify(queue: .global(qos: .userInitiated)) {
             completion(resultQueue.sync { updatedIDs })
         }
     }
+}
+
+private func fetchControlCenterLightPowerState(
+    session: URLSession,
+    endpoint: ControlCenterLightEndpoint,
+    completion: @escaping (Bool?) -> Void
+) {
+    var request = URLRequest(url: endpoint.lightsURL)
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    session.dataTask(with: request) { data, response, error in
+        guard error == nil,
+              let response = response as? HTTPURLResponse,
+              response.statusCode == 200,
+              let data,
+              let state = try? controlCenterLightPowerState(from: data)
+        else {
+            completion(nil)
+            return
+        }
+        completion(state)
+    }.resume()
+}
+
+private func sendControlCenterLightPowerState(
+    session: URLSession,
+    endpoint: ControlCenterLightEndpoint,
+    isOn: Bool,
+    completion: @escaping (Bool) -> Void
+) {
+    guard let body = try? controlCenterLightPowerRequestData(isOn: isOn) else {
+        completion(false)
+        return
+    }
+
+    var request = URLRequest(url: endpoint.lightsURL)
+    request.httpMethod = "PUT"
+    request.httpBody = body
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    session.dataTask(with: request) { _, response, error in
+        completion(
+            error == nil
+                && (response as? HTTPURLResponse)?.statusCode == 200
+        )
+    }.resume()
 }
 
 struct ControlCenterLightsWidgetPlugin: TaskbarWidgetPlugin {

@@ -145,3 +145,106 @@ private final class RecordingControlCenterLightsSettingsStore: TaskbarSettingsSt
     func data(forKey key: String) -> Data? { nil }
     func set(_ data: Data, forKey key: String) {}
 }
+
+final class ControlCenterLightsControllerTests: XCTestCase {
+    /// One light on the network. Reads can be held back, like a slow Wi-Fi reply, and then
+    /// answer with the state the light was in when they were asked.
+    private final class FakeLight {
+        private let lock = NSLock()
+        private var isOn = false
+        private var holdsReads = false
+        private var heldReads: [() -> Void] = []
+        private var readCount = 0
+
+        var reads: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return readCount
+        }
+
+        func holdReads(_ holds: Bool) {
+            lock.lock()
+            holdsReads = holds
+            lock.unlock()
+        }
+
+        func releaseHeldReads() {
+            lock.lock()
+            let reads = heldReads
+            heldReads = []
+            lock.unlock()
+            reads.forEach { $0() }
+        }
+
+        func fetch(_ endpoint: ControlCenterLightEndpoint, _ completion: @escaping (Bool?) -> Void) {
+            lock.lock()
+            readCount += 1
+            let state = isOn
+            if holdsReads {
+                heldReads.append { completion(state) }
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+            completion(state)
+        }
+
+        func send(_ endpoint: ControlCenterLightEndpoint, _ on: Bool, _ completion: @escaping (Bool) -> Void) {
+            lock.lock()
+            isOn = on
+            lock.unlock()
+            completion(true)
+        }
+    }
+
+    private func controller(for light: FakeLight) -> ControlCenterLightsController {
+        let controller = ControlCenterLightsController(fetchLight: light.fetch, sendLight: light.send)
+        controller.useEndpoint(ControlCenterLightEndpoint(id: "Key Light", host: "key-light.local.", port: 9123))
+        return controller
+    }
+
+    // The hover panel re-reads the lights every two seconds. A read that was still out when
+    // Mike flipped the switch landed afterwards and flipped the switch and icon back.
+    func testAReadThatWasOutDuringASwitchCannotUndoIt() {
+        let light = FakeLight()
+        let controller = controller(for: light)
+        XCTAssertEqual(controller.snapshot().reachableCount, 1)
+        XCTAssertEqual(controller.snapshot().onCount, 0)
+
+        light.holdReads(true)
+        let readLanded = expectation(description: "the slow read lands")
+        controller.refresh { readLanded.fulfill() }
+        light.holdReads(false)
+
+        let switched = expectation(description: "the lights are on")
+        controller.setAll(true) { _ in switched.fulfill() }
+        wait(for: [switched], timeout: 2)
+        XCTAssertEqual(controller.snapshot().onCount, 1)
+
+        light.releaseHeldReads()
+        wait(for: [readLanded], timeout: 2)
+        XCTAssertEqual(controller.snapshot().onCount, 1, "the read from before the switch is dropped")
+    }
+
+    func testOnlyOneReadIsOutAtATime() {
+        let light = FakeLight()
+        let controller = controller(for: light)
+        XCTAssertEqual(light.reads, 1)
+
+        light.holdReads(true)
+        let first = expectation(description: "first read")
+        let second = expectation(description: "second read")
+        controller.refresh { first.fulfill() }
+        controller.refresh { second.fulfill() }
+
+        XCTAssertEqual(light.reads, 2, "the second refresh waits for the first instead of racing it")
+        light.holdReads(false)
+        light.releaseHeldReads()
+        wait(for: [first, second], timeout: 2)
+
+        let third = expectation(description: "a later read")
+        controller.refresh { third.fulfill() }
+        wait(for: [third], timeout: 2)
+        XCTAssertEqual(light.reads, 3, "reads carry on once the first is back")
+    }
+}
