@@ -554,18 +554,22 @@ func exactApplicationWindowMatchIndex(itemWindowIDs: [Int], candidateWindowIDs: 
 /// Which of an app's minimised windows a restore click brings back: the clicked one when
 /// its window ID is known, else the first with the same title, else the first one. Going by
 /// title alone brought back the wrong Chrome window when two were called "New Tab", or when
-/// the clicked one's title had changed since the last sample.
+/// the clicked one's title had changed since the last sample. A window known to be a
+/// different one is never a fallback (as when activating): after a double-click the first
+/// click has already restored the clicked window, and the other one should stay put.
 func minimizedRestoreTargetIndex(
     itemWindowIDs: [Int],
     itemTitle: String,
     candidateWindowIDs: [Int],
     candidateTitle: (Int) -> String
 ) -> Int? {
-    guard !candidateWindowIDs.isEmpty else { return nil }
     if let exact = exactApplicationWindowMatchIndex(itemWindowIDs: itemWindowIDs, candidateWindowIDs: candidateWindowIDs) {
         return exact
     }
-    return candidateWindowIDs.indices.first { candidateTitle($0) == itemTitle } ?? 0
+    let eligible = candidateWindowIDs.indices.filter {
+        canHeuristicallyMatchApplicationWindow(itemWindowIDs: itemWindowIDs, candidateWindowID: candidateWindowIDs[$0])
+    }
+    return eligible.first { candidateTitle($0) == itemTitle } ?? eligible.first
 }
 
 func canHeuristicallyMatchApplicationWindow(itemWindowIDs: [Int], candidateWindowID: Int) -> Bool {

@@ -590,7 +590,7 @@ final class WindowProviderTests: XCTestCase {
         )
         XCTAssertEqual(
             minimizedRestoreTargetIndex(
-                itemWindowIDs: [99],
+                itemWindowIDs: [],
                 itemTitle: "Gone",
                 candidateWindowIDs: [11, 22],
                 candidateTitle: { titles[$0] }
@@ -604,6 +604,40 @@ final class WindowProviderTests: XCTestCase {
                 candidateWindowIDs: [],
                 candidateTitle: { _ in "" }
             )
+        )
+    }
+
+    // A double-click on a minimised tile: the first click already restored window 22, so
+    // by the time the second one runs only window 11 is left minimised. That one wasn't
+    // clicked, so it has to stay put.
+    func testRestoreLeavesOtherWindowsAloneWhenTheClickedOneIsNoLongerMinimized() {
+        XCTAssertNil(
+            minimizedRestoreTargetIndex(
+                itemWindowIDs: [22],
+                itemTitle: "Notes",
+                candidateWindowIDs: [11],
+                candidateTitle: { _ in "Docs" }
+            )
+        )
+        XCTAssertNil(
+            minimizedRestoreTargetIndex(
+                itemWindowIDs: [22],
+                itemTitle: "New Tab",
+                candidateWindowIDs: [11],
+                candidateTitle: { _ in "New Tab" }
+            ),
+            "the same title doesn't make it the clicked window"
+        )
+        // A window whose ID couldn't be read can still be matched by title, as when activating.
+        let titles = ["Docs", "Notes"]
+        XCTAssertEqual(
+            minimizedRestoreTargetIndex(
+                itemWindowIDs: [22],
+                itemTitle: "Notes",
+                candidateWindowIDs: [11, 0],
+                candidateTitle: { titles[$0] }
+            ),
+            1
         )
     }
 
