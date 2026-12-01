@@ -1353,17 +1353,21 @@ final class TaskbarStatsSampler {
                         // Without them the root daemons would drop out of the baseline, and
                         // next time each would show its whole lifetime of CPU as new. Skip this
                         // one; the next capture measures from the last good one.
-                        self.lock.lock()
-                        self.isRefreshingProcesses = false
-                        self.lock.unlock()
+                        self.skipProcessCapture()
                         return
                     }
                     others = parseStatsProcessReadings(output)
                 }
                 readings = local.readings + others
             } else {
-                readings = (self.commandOutput("/bin/ps", ["-axo", "pid=,ppid=,time=,rss=,comm="])
-                    .map(parseStatsProcessReadings) ?? [])
+                let listed = self.commandOutput("/bin/ps", ["-axo", "pid=,ppid=,time=,rss=,comm="])
+                    .map(parseStatsProcessReadings) ?? []
+                // An empty list would count every process as gone and blank the rows.
+                guard !listed.isEmpty else {
+                    self.skipProcessCapture()
+                    return
+                }
+                readings = listed
                     .map { reading -> StatsProcessReading in
                         guard let processUsage = self.processUsageReader(reading.pid) else { return reading }
                         usage[reading.pid] = processUsage
@@ -1435,6 +1439,13 @@ final class TaskbarStatsSampler {
             self.isRefreshingProcesses = false
             self.lock.unlock()
         }
+    }
+
+    /// For a capture that couldn't read everything: the baseline and rows stay as they were.
+    private func skipProcessCapture() {
+        lock.lock()
+        isRefreshingProcesses = false
+        lock.unlock()
     }
 
     /// Details change rarely, so each pid is re-read at most every 30 seconds.

@@ -1176,6 +1176,49 @@ final class TaskbarStatsSamplerTests: XCTestCase {
         XCTAssertEqual(byName["git"]?.cpuPercent ?? -1, 0.6 / 6 * 100, accuracy: 0.01)
     }
 
+    // Without libproc the whole list comes from one `ps -axo` run. When that failed, the
+    // capture went ahead with nothing and blanked the list instead of keeping the last rows.
+    func testAFailedFullPsRunKeepsTheLastRows() {
+        let queue = DispatchQueue(label: "TaskbarStatsSamplerTests.failedFullPs")
+        var psOutputs: [String?] = [
+            "10 1 0:10.00 100 /usr/bin/git\n",
+            "10 1 0:10.30 100 /usr/bin/git\n",
+            nil,
+            "10 1 0:10.90 100 /usr/bin/git\n"
+        ]
+        let sampler = TaskbarStatsSampler(
+            commandOutput: { executable, _ in
+                guard executable == "/bin/ps", !psOutputs.isEmpty else { return nil }
+                return psOutputs.removeFirst()
+            },
+            backgroundQueue: queue,
+            cpuTickReader: { nil },
+            memoryReader: { nil },
+            networkCounterReader: { nil },
+            processorCount: 4,
+            processUsageReader: { _ in nil },
+            processLister: { nil },
+            processDetailReader: { _, _ in nil }
+        )
+
+        for second in [1_000.0, 1_003.0] {
+            _ = sampler.snapshot(now: Date(timeIntervalSince1970: second), demand: [.processes])
+            queue.sync {}
+        }
+        XCTAssertEqual(sampler.snapshot(now: Date(timeIntervalSince1970: 1_004)).processes.first?.cpuPercent ?? -1, 10, accuracy: 0.01)
+
+        _ = sampler.snapshot(now: Date(timeIntervalSince1970: 1_006), demand: [.processes])
+        queue.sync {}
+        let afterFailure = sampler.snapshot(now: Date(timeIntervalSince1970: 1_007)).processes
+        XCTAssertEqual(afterFailure.map(\.name), ["git"], "the last rows stay up")
+        XCTAssertEqual(afterFailure.first?.cpuPercent ?? -1, 10, accuracy: 0.01)
+
+        _ = sampler.snapshot(now: Date(timeIntervalSince1970: 1_009), demand: [.processes])
+        queue.sync {}
+        // Measured from the last good capture: 0.6 s over six seconds.
+        XCTAssertEqual(sampler.snapshot(now: Date(timeIntervalSince1970: 1_010)).processes.first?.cpuPercent ?? -1, 10, accuracy: 0.01)
+    }
+
     func testStatsCPUTimeParsesPsTimeColumn() {
         XCTAssertEqual(parseStatsCPUTime("0:04.21") ?? 0, 4.21, accuracy: 0.0001)
         XCTAssertEqual(parseStatsCPUTime("697:03.27") ?? 0, 41_823.27, accuracy: 0.0001)
