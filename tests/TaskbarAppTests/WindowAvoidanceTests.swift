@@ -215,4 +215,67 @@ final class WindowAvoidanceTests: XCTestCase {
 
         XCTAssertEqual(requests.map(\.windowID), [1])
     }
+
+    func clampRequest(
+        windowID: Int = 1,
+        originalFrame: CGRect = CGRect(x: 80, y: 80, width: 1200, height: 1360),
+        clampedFrame: CGRect = CGRect(x: 80, y: 80, width: 1200, height: 1306)
+    ) -> WindowAdjustmentRequest {
+        WindowAdjustmentRequest(windowID: windowID, pid: 100, originalFrame: originalFrame, clampedFrame: clampedFrame)
+    }
+
+    // Filmora wouldn't shrink, so it was resized every second for 29 hours (99,624 tries),
+    // costing it about 0.4 s of its own main thread each time.
+    func testAWindowThatWontShrinkIsLeftAloneAfterAFewTries() {
+        var attempts = WindowClampAttempts()
+        let stuck = clampRequest(windowID: 1)
+        let other = clampRequest(windowID: 2)
+
+        XCTAssertEqual(attempts.requestsWorthTrying([stuck, other]), [stuck, other])
+        XCTAssertEqual(attempts.requestsWorthTrying([stuck, other]), [stuck, other])
+        XCTAssertEqual(attempts.requestsWorthTrying([stuck, other]), [stuck, other])
+        XCTAssertEqual(attempts.requestsWorthTrying([stuck, other]), [])
+
+        // A few points of wobble in the frame is still the same window that won't shrink.
+        let wobbled = clampRequest(windowID: 1, originalFrame: CGRect(x: 81, y: 80, width: 1200, height: 1361))
+        XCTAssertEqual(attempts.requestsWorthTrying([wobbled]), [])
+    }
+
+    func testAWindowGetsFreshTriesOnceItOrTheBarMoves() {
+        var attempts = WindowClampAttempts()
+        let stuck = clampRequest()
+        for _ in 0..<WindowClampAttempts.attemptsBeforeGivingUp {
+            _ = attempts.requestsWorthTrying([stuck])
+        }
+        XCTAssertEqual(attempts.requestsWorthTrying([stuck]), [])
+
+        // Mike drags it somewhere else.
+        let moved = clampRequest(
+            originalFrame: CGRect(x: 300, y: 200, width: 1200, height: 1360),
+            clampedFrame: CGRect(x: 300, y: 200, width: 1200, height: 1186)
+        )
+        XCTAssertEqual(attempts.requestsWorthTrying([moved]), [moved])
+
+        // The bar gets taller, so the same window needs a different frame.
+        for _ in 0..<WindowClampAttempts.attemptsBeforeGivingUp {
+            _ = attempts.requestsWorthTrying([moved])
+        }
+        let tallerBar = clampRequest(
+            originalFrame: moved.originalFrame,
+            clampedFrame: CGRect(x: 300, y: 200, width: 1200, height: 1160)
+        )
+        XCTAssertEqual(attempts.requestsWorthTrying([tallerBar]), [tallerBar])
+    }
+
+    func testAWindowThatShrankAndCameBackIsTriedAgain() {
+        var attempts = WindowClampAttempts()
+        let request = clampRequest()
+        for _ in 0..<WindowClampAttempts.attemptsBeforeGivingUp {
+            _ = attempts.requestsWorthTrying([request])
+        }
+
+        // It made room (no request this pass), then Mike maximised it again.
+        XCTAssertEqual(attempts.requestsWorthTrying([]), [])
+        XCTAssertEqual(attempts.requestsWorthTrying([request]), [request])
+    }
 }

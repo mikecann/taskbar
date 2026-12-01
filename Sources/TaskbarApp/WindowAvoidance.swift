@@ -99,6 +99,55 @@ func windowAdjustmentRequests(
     return requests
 }
 
+/// How many times each window has been asked to make room for the bar. Some apps won't
+/// shrink (Wondershare Filmora sat over the bar for 29 hours and was resized every second,
+/// 99,624 times, each costing it about 0.4 s on its own main thread), and some put
+/// themselves straight back. Either way, after a few tries the window is left where it is
+/// until it moves or the bar does.
+struct WindowClampAttempts {
+    // More than one, so a single AX timeout or a sample taken before the app caught up
+    // doesn't count as a refusal.
+    static let attemptsBeforeGivingUp = 3
+
+    private var attempts: [Int: (request: WindowAdjustmentRequest, count: Int)] = [:]
+
+    /// The requests still worth a try, counting each one it returns as a try. Windows that
+    /// aren't over a bar this time are forgotten, so they get fresh tries if they come back.
+    mutating func requestsWorthTrying(_ requests: [WindowAdjustmentRequest]) -> [WindowAdjustmentRequest] {
+        var next: [Int: (request: WindowAdjustmentRequest, count: Int)] = [:]
+        var worthTrying: [WindowAdjustmentRequest] = []
+        for request in requests {
+            var entry = (request: request, count: 0)
+            if let previous = attempts[request.windowID], previous.request.asksForTheSameMove(as: request) {
+                // Keep the first frame we saw, so slow drift still counts as moving.
+                entry = previous
+            }
+            if entry.count < Self.attemptsBeforeGivingUp {
+                worthTrying.append(request)
+                entry.count += 1
+            }
+            next[request.windowID] = entry
+        }
+        attempts = next
+        return worthTrying
+    }
+}
+
+private extension WindowAdjustmentRequest {
+    func asksForTheSameMove(as other: WindowAdjustmentRequest) -> Bool {
+        pid == other.pid
+            && windowFramesRoughlyMatch(originalFrame, other.originalFrame)
+            && windowFramesRoughlyMatch(clampedFrame, other.clampedFrame)
+    }
+}
+
+private func windowFramesRoughlyMatch(_ left: CGRect, _ right: CGRect) -> Bool {
+    abs(left.minX - right.minX) < 4
+        && abs(left.minY - right.minY) < 4
+        && abs(left.width - right.width) < 4
+        && abs(left.height - right.height) < 4
+}
+
 final class WindowAvoider {
     private let queue = DispatchQueue(label: "mikerosoft.taskbar.window-avoidance", qos: .userInitiated)
     private let stateLock = NSLock()
@@ -106,6 +155,8 @@ final class WindowAvoider {
     private var accessibilityTrustState = AccessibilityTrustState()
     private var pendingRequests: [WindowAdjustmentRequest]?
     private var isPassRunning = false
+    // Only touched on `queue`.
+    private var clampAttempts = WindowClampAttempts()
 
     func keepWindowsAboveTaskbars(adjustments requests: [WindowAdjustmentRequest]) {
         stateLock.lock()
@@ -134,7 +185,11 @@ final class WindowAvoider {
             stateLock.unlock()
 
             guard let requests else { return }
-            guard !requests.isEmpty else { continue }
+            guard !requests.isEmpty else {
+                // Nothing over a bar, so every window starts over if it comes back.
+                clampAttempts = WindowClampAttempts()
+                continue
+            }
             runAdjustmentPass(requests)
         }
     }
@@ -148,7 +203,7 @@ final class WindowAvoider {
             return
         }
 
-        for request in requests {
+        for request in clampAttempts.requestsWorthTrying(requests) {
             let startedAt = DispatchTime.now()
             _ = clampAccessibilityWindow(pid: request.pid, matching: request.originalFrame, to: request.clampedFrame)
             TaskbarPerformanceDiagnostics.logIfSlow(
@@ -171,7 +226,7 @@ final class WindowAvoider {
 
         for window in windows {
             setTaskbarAccessibilityMessagingTimeout(window)
-            guard let frame = accessibilityFrame(for: window), approximatelyEqual(frame, originalFrame) else {
+            guard let frame = accessibilityFrame(for: window), windowFramesRoughlyMatch(frame, originalFrame) else {
                 continue
             }
 
@@ -211,12 +266,5 @@ final class WindowAvoider {
         if let axSize = AXValueCreate(.cgSize, &size) {
             AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, axSize)
         }
-    }
-
-    private func approximatelyEqual(_ left: CGRect, _ right: CGRect) -> Bool {
-        abs(left.minX - right.minX) < 4
-            && abs(left.minY - right.minY) < 4
-            && abs(left.width - right.width) < 4
-            && abs(left.height - right.height) < 4
     }
 }
