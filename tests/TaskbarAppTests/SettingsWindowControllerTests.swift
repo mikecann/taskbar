@@ -311,10 +311,62 @@ private final class RecordingTaskbarSettingsWindow: TaskbarSettingsWindow {
         screenUpdates.append(screens)
     }
 
-    func selectMonitor(screenID: UInt32) {}
+    private(set) var selectedMonitors: [UInt32] = []
+
+    func selectMonitor(screenID: UInt32) {
+        selectedMonitors.append(screenID)
+    }
     func selectWidget(_ widgetID: TaskbarWidgetID, screenID: UInt32?) {}
     func showWindow(_ sender: Any?) {}
     func close() { onClose?() }
+}
+
+final class TaskbarControllerSettingsMenuTests: XCTestCase {
+    private func item() -> TaskbarItem {
+        TaskbarItem(
+            owner: "Notes",
+            pid: 42,
+            title: "Notes",
+            windowCount: 1,
+            windowIDs: [7],
+            windowBounds: nil,
+            accessibilitySignature: "",
+            isFrontmost: false,
+            isMinimized: false,
+            bundleID: "com.apple.Notes",
+            appPath: "/System/Applications/Notes.app",
+            isPinned: false,
+            pinOrder: nil
+        )
+    }
+
+    private func perform(_ menuItem: NSMenuItem?, on controller: TaskbarController) throws {
+        let menuItem = try XCTUnwrap(menuItem)
+        _ = controller.perform(try XCTUnwrap(menuItem.action), with: menuItem)
+    }
+
+    // The menu bar's TB > Settings... is built once, and used to read whichever monitor
+    // was last right-clicked on a bar, so it jumped to that monitor's page.
+    func testMenuBarSettingsDoesNotJumpToTheLastRightClickedMonitor() throws {
+        let settingsWindow = RecordingTaskbarSettingsWindow()
+        let controller = TaskbarController(
+            settings: TaskbarSettings(store: RecordingSettingsStore()),
+            startAtLoginSync: { _ in },
+            performFullRefresh: {},
+            screenCollector: { [] },
+            screenNotificationCenter: NotificationCenter(),
+            settingsWindowFactory: { _, _ in settingsWindow }
+        )
+        let statusMenu = controller.makeSettingsMenu()
+        let barMenu = controller.makeItemMenu(for: item(), screenID: 2)
+
+        try perform(statusMenu.items.first, on: controller)
+        XCTAssertEqual(settingsWindow.selectedMonitors, [])
+
+        // A bar's own Settings... still opens on its monitor.
+        try perform(barMenu.items.last, on: controller)
+        XCTAssertEqual(settingsWindow.selectedMonitors, [2])
+    }
 }
 
 final class TaskbarControllerScreenChangeTests: XCTestCase {

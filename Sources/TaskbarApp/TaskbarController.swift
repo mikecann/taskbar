@@ -611,7 +611,12 @@ final class TaskbarController: NSObject {
         menuScreenContext = screenID
         let menu = NSMenu(title: "Taskbar")
 
-        let settingsItem = NSMenuItem(title: "Settings...", action: #selector(showSettingsFromMenu), keyEquivalent: ",")
+        // The menu bar's TB menu is built once and belongs to no monitor. Reading the shared
+        // context made it open on whichever monitor's bar was last right-clicked.
+        let settingsAction = screenID == nil
+            ? #selector(showSettings as () -> Void)
+            : #selector(showSettingsFromMenu)
+        let settingsItem = NSMenuItem(title: "Settings...", action: settingsAction, keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
