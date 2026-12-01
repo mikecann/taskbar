@@ -542,7 +542,7 @@ final class TaskbarController: NSObject {
                 now: ProcessInfo.processInfo.systemUptime
             )
             if let pid = item.pid {
-                unminimizeApplicationWindowAsync(pid: pid, title: item.title)
+                unminimizeApplicationWindowAsync(pid: pid, title: item.title, windowIDs: item.windowIDs)
             }
             activateApplicationWindowAsync(item: item)
         case .activate:

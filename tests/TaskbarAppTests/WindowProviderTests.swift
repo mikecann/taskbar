@@ -550,6 +550,63 @@ final class WindowProviderTests: XCTestCase {
         )
     }
 
+    // Two minimised Chrome windows both called "New Tab", or one whose title changed since
+    // the last sample: the clicked window has to come back, not whichever is first.
+    func testRestoreBringsBackTheClickedMinimizedWindowByID() {
+        let sameTitles = ["New Tab", "New Tab"]
+        XCTAssertEqual(
+            minimizedRestoreTargetIndex(
+                itemWindowIDs: [22],
+                itemTitle: "New Tab",
+                candidateWindowIDs: [11, 22],
+                candidateTitle: { sameTitles[$0] }
+            ),
+            1
+        )
+
+        let changedTitles = ["Docs", "Inbox (3)"]
+        XCTAssertEqual(
+            minimizedRestoreTargetIndex(
+                itemWindowIDs: [22],
+                itemTitle: "Inbox (2)",
+                candidateWindowIDs: [11, 22],
+                candidateTitle: { changedTitles[$0] }
+            ),
+            1
+        )
+    }
+
+    func testRestoreFallsBackToTitleThenFirstWithoutAKnownWindowID() {
+        let titles = ["Docs", "Notes"]
+        // A synthetic (negative) ID never matches a real one.
+        XCTAssertEqual(
+            minimizedRestoreTargetIndex(
+                itemWindowIDs: [-5],
+                itemTitle: "Notes",
+                candidateWindowIDs: [11, 22],
+                candidateTitle: { titles[$0] }
+            ),
+            1
+        )
+        XCTAssertEqual(
+            minimizedRestoreTargetIndex(
+                itemWindowIDs: [99],
+                itemTitle: "Gone",
+                candidateWindowIDs: [11, 22],
+                candidateTitle: { titles[$0] }
+            ),
+            0
+        )
+        XCTAssertNil(
+            minimizedRestoreTargetIndex(
+                itemWindowIDs: [11],
+                itemTitle: "Docs",
+                candidateWindowIDs: [],
+                candidateTitle: { _ in "" }
+            )
+        )
+    }
+
     func testApplicationWindowHeuristicRefusesKnownWindowIDMismatch() {
         let itemWindowIDs = [101]
         let staleCandidateWindowIDs = [202, 303]

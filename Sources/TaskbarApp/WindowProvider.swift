@@ -116,7 +116,7 @@ func minimizeApplicationWindowAsync(item: TaskbarItem) {
     }
 }
 
-func unminimizeApplicationWindowAndReturnID(pid: pid_t, title: String) -> Int? {
+func unminimizeApplicationWindowAndReturnID(pid: pid_t, title: String, windowIDs: [Int]) -> Int? {
     guard AXIsProcessTrusted() else { return nil }
 
     let axApp = AXUIElementCreateApplication(pid)
@@ -132,15 +132,20 @@ func unminimizeApplicationWindowAndReturnID(pid: pid_t, title: String) -> Int? {
         setTaskbarAccessibilityMessagingTimeout(window)
         return accessibilityBool(window, "AXMinimized")
     }
-    guard let target = minimizedWindows.first(where: { accessibilityString($0, kAXTitleAttribute) == title })
-        ?? minimizedWindows.first
-    else {
+    let minimizedWindowIDs = minimizedWindows.map(accessibilityWindowID)
+    guard let targetIndex = minimizedRestoreTargetIndex(
+        itemWindowIDs: windowIDs,
+        itemTitle: title,
+        candidateWindowIDs: minimizedWindowIDs,
+        candidateTitle: { accessibilityString(minimizedWindows[$0], kAXTitleAttribute) }
+    ) else {
         return nil
     }
 
+    let target = minimizedWindows[targetIndex]
     let targetTitle = accessibilityString(target, kAXTitleAttribute)
     let targetBounds = accessibilityBounds(target)
-    let windowID = resolvedMinimizedWindowID(accessibilityWindowID(target)) {
+    let windowID = resolvedMinimizedWindowID(minimizedWindowIDs[targetIndex]) {
         guard let targetBounds else { return 0 }
         return syntheticWindowID(pid: pid, title: targetTitle, bounds: targetBounds)
     }
@@ -150,9 +155,9 @@ func unminimizeApplicationWindowAndReturnID(pid: pid_t, title: String) -> Int? {
     return windowID
 }
 
-func unminimizeApplicationWindowAsync(pid: pid_t, title: String) {
+func unminimizeApplicationWindowAsync(pid: pid_t, title: String, windowIDs: [Int]) {
     performAccessibilityWindowAction("unminimize AX pid=\(pid)") {
-        guard let windowID = unminimizeApplicationWindowAndReturnID(pid: pid, title: title) else { return }
+        guard let windowID = unminimizeApplicationWindowAndReturnID(pid: pid, title: title, windowIDs: windowIDs) else { return }
         MinimizedWindowSampler.shared.invalidate(pid: pid, windowID: windowID)
     }
 }
@@ -522,6 +527,23 @@ func exactApplicationWindowMatchIndex(itemWindowIDs: [Int], candidateWindowIDs: 
     let knownItemWindowIDs = Set(itemWindowIDs.filter { $0 > 0 })
     guard !knownItemWindowIDs.isEmpty else { return nil }
     return candidateWindowIDs.firstIndex(where: knownItemWindowIDs.contains)
+}
+
+/// Which of an app's minimised windows a restore click brings back: the clicked one when
+/// its window ID is known, else the first with the same title, else the first one. Going by
+/// title alone brought back the wrong Chrome window when two were called "New Tab", or when
+/// the clicked one's title had changed since the last sample.
+func minimizedRestoreTargetIndex(
+    itemWindowIDs: [Int],
+    itemTitle: String,
+    candidateWindowIDs: [Int],
+    candidateTitle: (Int) -> String
+) -> Int? {
+    guard !candidateWindowIDs.isEmpty else { return nil }
+    if let exact = exactApplicationWindowMatchIndex(itemWindowIDs: itemWindowIDs, candidateWindowIDs: candidateWindowIDs) {
+        return exact
+    }
+    return candidateWindowIDs.indices.first { candidateTitle($0) == itemTitle } ?? 0
 }
 
 func canHeuristicallyMatchApplicationWindow(itemWindowIDs: [Int], candidateWindowID: Int) -> Bool {
