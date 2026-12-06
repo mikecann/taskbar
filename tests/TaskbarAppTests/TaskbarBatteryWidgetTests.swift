@@ -177,12 +177,50 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
             name: "Battery"
         )
 
+        let lowBattery = BatterySnapshot(
+            percentage: 14,
+            isCharging: false,
+            isPluggedIn: false,
+            batteryPowerWatts: -12,
+            timeRemainingMinutes: 40,
+            name: "Battery"
+        )
+        let lowBatteryWithLPM = BatterySnapshot(
+            percentage: 14,
+            isCharging: false,
+            isPluggedIn: false,
+            isLowPowerMode: true,
+            batteryPowerWatts: -9,
+            timeRemainingMinutes: 55,
+            name: "Battery"
+        )
+        let pluggedInUnknownTelemetry = BatterySnapshot(
+            percentage: 70,
+            isCharging: false,
+            isPluggedIn: true,
+            batteryPowerWatts: nil,
+            timeRemainingMinutes: nil,
+            name: "Battery"
+        )
+        let pluggedInDrainingFromIOPS = BatterySnapshot(
+            percentage: 70,
+            isCharging: false,
+            isPluggedIn: true,
+            batteryPowerWatts: nil,
+            timeRemainingMinutes: 95,
+            name: "Battery"
+        )
+
         XCTAssertEqual(batteryWidgetStatusText(snapshot: onBattery), "59% - on battery, 2h 5m remaining")
         XCTAssertEqual(batteryWidgetStatusText(snapshot: pluggedInDraining), "91% - plugged in, still draining, 1h 40m remaining")
         XCTAssertEqual(batteryWidgetStatusText(snapshot: charging), "58% - charging, 45m until full")
         XCTAssertEqual(batteryWidgetStatusText(snapshot: onHold), "80% - plugged in, not charging")
         XCTAssertEqual(batteryWidgetStatusText(snapshot: full), "100% - fully charged")
         XCTAssertEqual(batteryWidgetStatusText(snapshot: lowPowerMode), "54% - on battery (Low Power Mode), 4h 0m remaining")
+        XCTAssertEqual(batteryWidgetStatusText(snapshot: lowBattery), "14% - low battery, 40m remaining")
+        XCTAssertEqual(batteryWidgetStatusText(snapshot: lowBatteryWithLPM), "14% - low battery (Low Power Mode), 55m remaining")
+        XCTAssertEqual(batteryWidgetStatusText(snapshot: pluggedInUnknownTelemetry), "70% - connected to power")
+        XCTAssertEqual(batteryWidgetStatusText(snapshot: pluggedInDrainingFromIOPS), "70% - plugged in, still draining, 1h 35m remaining")
         XCTAssertEqual(batteryWidgetStatusText(snapshot: nil), "No internal battery detected")
     }
 
@@ -241,6 +279,32 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
         XCTAssertEqual(onHold.glyph, .plug)
         XCTAssertEqual(onHold.accentColor, BatteryWidgetPalette.onHold)
         XCTAssertEqual(onHold.subTextColor, BatteryWidgetPalette.onHold)
+
+        let unknownAC = batteryWidgetPresentation(snapshot: BatterySnapshot(
+            percentage: 70,
+            isCharging: false,
+            isPluggedIn: true,
+            batteryPowerWatts: nil,
+            timeRemainingMinutes: nil,
+            name: "Battery"
+        ))
+        XCTAssertEqual(unknownAC.state, .connectedToPower)
+        XCTAssertNil(unknownAC.subText)
+        XCTAssertEqual(unknownAC.glyph, .plug)
+        XCTAssertEqual(unknownAC.accentColor, BatteryWidgetPalette.normal)
+
+        let drainingWithoutWattage = batteryWidgetPresentation(snapshot: BatterySnapshot(
+            percentage: 70,
+            isCharging: false,
+            isPluggedIn: true,
+            batteryPowerWatts: nil,
+            timeRemainingMinutes: 95,
+            name: "Battery"
+        ))
+        XCTAssertEqual(drainingWithoutWattage.state, .pluggedInDraining)
+        XCTAssertEqual(drainingWithoutWattage.subText, "DRAIN")
+        XCTAssertEqual(drainingWithoutWattage.glyph, .plug)
+        XCTAssertEqual(drainingWithoutWattage.accentColor, BatteryWidgetPalette.drainingOnPower)
 
         let full = batteryWidgetPresentation(snapshot: BatterySnapshot(
             percentage: 100,
@@ -319,6 +383,91 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
             name: "Battery"
         ))
         XCTAssertEqual(lowBatteryWithoutWatts.subText, "LOW")
+    }
+
+    func testBatteryWidgetWidthFitsSingleLineAndStackedLabelsAcrossHeights() {
+        let heights: [CGFloat] = [20, 22, 24, 30, 46, 64, 88]
+        let subLabels = ["↓100W", "↑100W", "-100W", "DRAIN", "HOLD", "FULL", "LPM", "CHG", "LOW"]
+
+        for height in heights {
+            let totalWidth = BatteryWidgetMetrics.width(forHeight: height)
+            let reservedTextWidth = totalWidth
+                - BatteryWidgetMetrics.horizontalPadding * 2
+                - BatteryWidgetMetrics.iconWidth(forHeight: height)
+                - BatteryWidgetMetrics.iconTextGap
+
+            let singleLineFont = NSFont.monospacedDigitSystemFont(
+                ofSize: BatteryWidgetMetrics.fontSize(forHeight: height),
+                weight: .medium
+            )
+            let singleLineWidth = ("100%" as NSString).size(withAttributes: [.font: singleLineFont]).width
+            XCTAssertGreaterThanOrEqual(
+                reservedTextWidth,
+                singleLineWidth,
+                "Single-line 100% clipped at height \(height)"
+            )
+
+            let primaryFont = NSFont.monospacedDigitSystemFont(
+                ofSize: BatteryWidgetMetrics.primaryFontSize(forHeight: height),
+                weight: .semibold
+            )
+            let primaryWidth = ("100%" as NSString).size(withAttributes: [.font: primaryFont]).width
+            XCTAssertGreaterThanOrEqual(
+                reservedTextWidth,
+                primaryWidth,
+                "Stacked 100% clipped at height \(height)"
+            )
+
+            let subFont = NSFont.monospacedDigitSystemFont(
+                ofSize: BatteryWidgetMetrics.subLabelFontSize(forHeight: height),
+                weight: .bold
+            )
+            for label in subLabels {
+                let subWidth = (label as NSString).size(withAttributes: [.font: subFont]).width
+                XCTAssertGreaterThanOrEqual(
+                    reservedTextWidth,
+                    subWidth,
+                    "Sub-label \(label) clipped at height \(height)"
+                )
+            }
+        }
+    }
+
+    func testBatteryMonitorRefreshesAsynchronouslyWithoutBlockingDrawPath() throws {
+        let queue = DispatchQueue(label: "test.battery-monitor.async")
+        let gate = DispatchSemaphore(value: 0)
+        let started = expectation(description: "background loader started")
+        let updated = expectation(description: "onChange notified")
+
+        let monitor = TaskbarBatteryMonitor(refreshInterval: 5, backgroundQueue: queue) {
+            started.fulfill()
+            gate.wait()
+            return BatterySnapshot(
+                percentage: 87,
+                isCharging: false,
+                isPluggedIn: true,
+                batteryPowerWatts: -18,
+                timeRemainingMinutes: 120,
+                name: "Battery"
+            )
+        }
+        monitor.onChange = {
+            updated.fulfill()
+        }
+
+        let t0 = Date(timeIntervalSince1970: 2_000)
+        // Must return immediately with nil while the loader is blocked on `gate`.
+        XCTAssertNil(monitor.snapshot(now: t0))
+        wait(for: [started], timeout: 1.0)
+        // Repeated reads while in flight must not block or start another load.
+        XCTAssertNil(monitor.snapshot(now: t0.addingTimeInterval(1)))
+
+        gate.signal()
+        wait(for: [updated], timeout: 1.0)
+
+        let cached = try XCTUnwrap(monitor.snapshot(now: t0.addingTimeInterval(2)))
+        XCTAssertEqual(cached.percentage, 87)
+        XCTAssertEqual(batteryVisualState(for: cached), .pluggedInDraining)
     }
 
     func testBatterySnapshotFromRegistryDetailsPreservesDrainingAndLowPowerState() throws {
@@ -438,6 +587,68 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
         )
         let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: rep)
+
+        let scaleX = CGFloat(rep.pixelsWide) / view.bounds.width
+        let scaleY = CGFloat(rep.pixelsHigh) / view.bounds.height
+        let iconWidth = BatteryWidgetMetrics.iconWidth(forHeight: widgetHeight)
+
+        func pixels(in viewRect: NSRect) -> [(r: CGFloat, g: CGFloat, b: CGFloat)] {
+            let minX = max(0, Int(floor(viewRect.minX * scaleX)))
+            let maxX = min(rep.pixelsWide - 1, Int(ceil(viewRect.maxX * scaleX)))
+            let minY = max(0, rep.pixelsHigh - Int(ceil(viewRect.maxY * scaleY)))
+            let maxY = min(rep.pixelsHigh - 1, rep.pixelsHigh - Int(floor(viewRect.minY * scaleY)))
+            var result: [(CGFloat, CGFloat, CGFloat)] = []
+            guard minX <= maxX, minY <= maxY else { return result }
+            for y in minY...maxY {
+                for x in minX...maxX {
+                    if let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                        result.append((color.redComponent, color.greenComponent, color.blueComponent))
+                    }
+                }
+            }
+            return result
+        }
+
+        func countNonBackground(_ samples: [(r: CGFloat, g: CGFloat, b: CGFloat)]) -> Int {
+            samples.filter { max($0.r, $0.g, $0.b) > 0.2 }.count
+        }
+
+        for (index, entry) in states.enumerated() {
+            let y = view.bounds.height - 6 - CGFloat(index + 1) * rowHeight + (rowHeight - widgetHeight) / 2
+            let rowRect = NSRect(x: 12, y: y, width: widgetWidth, height: widgetHeight)
+            let iconRect = NSRect(
+                x: rowRect.minX + BatteryWidgetMetrics.horizontalPadding,
+                y: rowRect.minY,
+                width: iconWidth,
+                height: rowRect.height
+            )
+            let textX = iconRect.maxX + BatteryWidgetMetrics.iconTextGap
+            let textRect = NSRect(
+                x: textX,
+                y: rowRect.minY,
+                width: rowRect.maxX - BatteryWidgetMetrics.horizontalPadding - textX,
+                height: rowRect.height
+            )
+
+            let iconPixels = pixels(in: iconRect)
+            let textPixels = pixels(in: textRect)
+            XCTAssertGreaterThan(countNonBackground(iconPixels), 20, "Row \(entry.0) icon was blank")
+            XCTAssertGreaterThan(countNonBackground(textPixels), 20, "Row \(entry.0) text was blank")
+
+            let presentation = batteryWidgetPresentation(snapshot: entry.1)
+            let expected = try XCTUnwrap(presentation.accentColor.usingColorSpace(.deviceRGB))
+            let matchingAccent = iconPixels.filter { pixel in
+                abs(pixel.r - expected.redComponent) < 0.2
+                    && abs(pixel.g - expected.greenComponent) < 0.2
+                    && abs(pixel.b - expected.blueComponent) < 0.2
+            }.count
+            XCTAssertGreaterThan(matchingAccent, 10, "Row \(entry.0) did not render expected accent color")
+
+            if presentation.glyph != .none {
+                let brightWhite = iconPixels.filter { $0.r > 0.85 && $0.g > 0.85 && $0.b > 0.85 }.count
+                XCTAssertGreaterThan(brightWhite, 5, "Row \(entry.0) missing inner white glyph")
+            }
+        }
 
         if let folder = ProcessInfo.processInfo.environment["BATTERY_WIDGET_SNAPSHOT"],
            let png = rep.representation(using: .png, properties: [:]) {

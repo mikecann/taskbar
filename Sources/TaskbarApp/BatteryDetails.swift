@@ -334,18 +334,19 @@ func batteryPowerStatus(_ details: BatteryDetails) -> BatteryPowerStatus {
 
 // MARK: - Reading it
 
-func currentBatteryDetails() -> BatteryDetails? {
-    guard let registry = readBatteryRegistry() else { return nil }
+func currentBatteryDetails(includePackAndCells: Bool = true) -> BatteryDetails? {
+    guard let registry = readBatteryRegistry(includeChildren: includePackAndCells) else { return nil }
     return BatteryDetails(registry: registry, isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
 }
 
-private func readBatteryRegistry() -> BatteryRegistryReading? {
+private func readBatteryRegistry(includeChildren: Bool) -> BatteryRegistryReading? {
     let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
     guard service != 0 else { return nil }
     defer { IOObjectRelease(service) }
     guard let battery = batteryRegistryProperties(service) else { return nil }
 
     var reading = BatteryRegistryReading(battery: battery)
+    guard includeChildren else { return reading }
     // Pack and bank data hang below the battery in the service plane on Apple Silicon.
     var iterator: io_iterator_t = 0
     guard IORegistryEntryCreateIterator(

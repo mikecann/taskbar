@@ -69,7 +69,8 @@ struct BatterySnapshot: Equatable {
         let timeKey = charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
         let remaining = batteryInt(description[timeKey]).flatMap { $0 >= 0 ? $0 : nil }
         let percentage = Int((Double(currentCapacity) / Double(maximumCapacity) * 100).rounded())
-        let fullyCharged = batteryBool(description[kIOPSIsChargedKey]) ?? (pluggedIn && !charging && percentage >= 100)
+        let fullyCharged = batteryBool(description[kIOPSIsChargedKey])
+            ?? (pluggedIn && !charging && percentage >= 100 && (remaining ?? 0) == 0)
 
         self.init(
             percentage: percentage,
@@ -99,7 +100,7 @@ private func batteryBool(_ value: Any?) -> Bool? {
 }
 
 func currentMacBatterySnapshot() -> BatterySnapshot? {
-    if let details = currentBatteryDetails() {
+    if let details = currentBatteryDetails(includePackAndCells: false) {
         return BatterySnapshot(details: details)
     }
     return currentPowerSourceBatterySnapshot()
@@ -129,37 +130,94 @@ private func currentPowerSourceBatterySnapshot() -> BatterySnapshot? {
 }
 
 final class TaskbarBatteryMonitor {
-    static let shared = TaskbarBatteryMonitor()
+    static let shared = TaskbarBatteryMonitor(
+        refreshInterval: 5,
+        backgroundQueue: DispatchQueue(label: "com.mikerosoft.taskbar.battery-monitor", qos: .utility)
+    )
 
     private let refreshInterval: TimeInterval
+    private let backgroundQueue: DispatchQueue?
     private let loader: () -> BatterySnapshot?
     private let lock = NSLock()
     private var hasRefreshed = false
+    private var isRefreshing = false
     private var lastRefresh: Date?
     private var cachedSnapshot: BatterySnapshot?
+    private var onChangeHandler: (() -> Void)?
+
+    var onChange: (() -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return onChangeHandler
+        }
+        set {
+            lock.lock()
+            onChangeHandler = newValue
+            lock.unlock()
+        }
+    }
 
     init(
         refreshInterval: TimeInterval = 5,
+        backgroundQueue: DispatchQueue? = nil,
         loader: @escaping () -> BatterySnapshot? = currentMacBatterySnapshot
     ) {
         self.refreshInterval = refreshInterval
+        self.backgroundQueue = backgroundQueue
         self.loader = loader
     }
 
     func snapshot(now: Date = Date()) -> BatterySnapshot? {
         lock.lock()
-        defer { lock.unlock() }
-
         if hasRefreshed,
            let lastRefresh,
            now.timeIntervalSince(lastRefresh) < refreshInterval {
-            return cachedSnapshot
+            let cached = cachedSnapshot
+            lock.unlock()
+            return cached
         }
 
-        cachedSnapshot = loader()
+        if let backgroundQueue {
+            let cached = cachedSnapshot
+            let shouldRefresh = !isRefreshing
+            if shouldRefresh {
+                isRefreshing = true
+            }
+            lock.unlock()
+
+            if shouldRefresh {
+                backgroundQueue.async { [weak self] in
+                    self?.completeBackgroundRefresh(startedAt: now)
+                }
+            }
+            return cached
+        }
+
+        lock.unlock()
+        let loaded = loader()
+        lock.lock()
+        cachedSnapshot = loaded
         lastRefresh = now
         hasRefreshed = true
-        return cachedSnapshot
+        lock.unlock()
+        return loaded
+    }
+
+    private func completeBackgroundRefresh(startedAt: Date) {
+        let loaded = loader()
+        lock.lock()
+        let changed = cachedSnapshot != loaded
+        cachedSnapshot = loaded
+        lastRefresh = startedAt
+        hasRefreshed = true
+        isRefreshing = false
+        let callback = changed ? onChangeHandler : nil
+        lock.unlock()
+
+        if let callback {
+            DispatchQueue.main.async(execute: callback)
+        }
     }
 }
 
@@ -167,6 +225,7 @@ enum BatteryVisualState: Equatable {
     case pluggedInDraining
     case charging
     case onHold
+    case connectedToPower
     case full
     case lowBattery
     case lowPowerMode
@@ -203,13 +262,25 @@ func batteryVisualState(for snapshot: BatterySnapshot) -> BatteryVisualState {
         if snapshot.isCharging {
             return .charging
         }
-        if let watts = snapshot.batteryPowerWatts, watts < -1 {
-            return .pluggedInDraining
+        if let watts = snapshot.batteryPowerWatts {
+            if watts < -1 {
+                return .pluggedInDraining
+            }
+            if snapshot.isFullyCharged || snapshot.percentage >= 100 {
+                return .full
+            }
+            return .onHold
         }
-        if snapshot.isFullyCharged || snapshot.percentage >= 100 {
+        if snapshot.isFullyCharged {
             return .full
         }
-        return .onHold
+        if let minutes = snapshot.timeRemainingMinutes, minutes > 0 {
+            return .pluggedInDraining
+        }
+        if snapshot.percentage >= 100 {
+            return .full
+        }
+        return .connectedToPower
     }
     if snapshot.percentage <= 20 {
         return .lowBattery
@@ -262,6 +333,15 @@ func batteryWidgetPresentation(snapshot: BatterySnapshot) -> BatteryWidgetPresen
             glyph: .plug,
             accentColor: BatteryWidgetPalette.onHold,
             subTextColor: BatteryWidgetPalette.onHold
+        )
+    case .connectedToPower:
+        return BatteryWidgetPresentation(
+            state: state,
+            primaryText: primaryText,
+            subText: nil,
+            glyph: .plug,
+            accentColor: BatteryWidgetPalette.normal,
+            subTextColor: BatteryWidgetPalette.muted
         )
     case .full:
         return BatteryWidgetPresentation(
@@ -333,11 +413,16 @@ enum BatteryWidgetMetrics {
     }
 
     static func width(forHeight height: CGFloat) -> CGFloat {
+        let singleLineFont = NSFont.monospacedDigitSystemFont(ofSize: fontSize(forHeight: height), weight: .medium)
         let primaryFont = NSFont.monospacedDigitSystemFont(ofSize: primaryFontSize(forHeight: height), weight: .semibold)
         let subFont = NSFont.monospacedDigitSystemFont(ofSize: subLabelFontSize(forHeight: height), weight: .bold)
+        let singleLineWidth = ceil(("100%" as NSString).size(withAttributes: [.font: singleLineFont]).width)
         let primaryWidth = ceil(("100%" as NSString).size(withAttributes: [.font: primaryFont]).width)
-        let subWidth = ceil(("↓100W" as NSString).size(withAttributes: [.font: subFont]).width)
-        let textWidth = max(primaryWidth, subWidth)
+        let subWidth = max(
+            ceil(("↓100W" as NSString).size(withAttributes: [.font: subFont]).width),
+            ceil(("DRAIN" as NSString).size(withAttributes: [.font: subFont]).width)
+        )
+        let textWidth = max(singleLineWidth, primaryWidth, subWidth)
         return horizontalPadding + iconWidth(forHeight: height) + iconTextGap + textWidth + horizontalPadding
     }
 }
@@ -630,11 +715,15 @@ func batteryWidgetStatusText(snapshot: BatterySnapshot?) -> String {
         stateLabel = "charging"
     case .onHold:
         stateLabel = "plugged in, not charging"
+    case .connectedToPower:
+        stateLabel = "connected to power"
     case .full:
         stateLabel = "fully charged"
+    case .lowBattery:
+        stateLabel = snapshot.isLowPowerMode ? "low battery (Low Power Mode)" : "low battery"
     case .lowPowerMode:
         stateLabel = "on battery (Low Power Mode)"
-    case .lowBattery, .onBattery:
+    case .onBattery:
         stateLabel = "on battery"
     }
 

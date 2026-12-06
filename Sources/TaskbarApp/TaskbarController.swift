@@ -360,6 +360,8 @@ final class TaskbarController: NSObject {
         TaskbarBadgeSampler.shared.onChange = { [weak self] in self?.scheduleRefreshSoon(after: 0) }
         TaskbarAudioSampler.shared.onChange = { [weak self] in self?.scheduleRefreshSoon(after: 0) }
         ChromeProfileStore.shared.onChange = { [weak self] in self?.scheduleRefreshSoon(after: 0) }
+        TaskbarBatteryMonitor.shared.onChange = { [weak self] in self?.repaintPanels() }
+        _ = TaskbarBatteryMonitor.shared.snapshot()
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -372,6 +374,12 @@ final class TaskbarController: NSObject {
         log("taskbar ready")
     }
 
+    private func repaintPanels() {
+        for panel in panels.values {
+            panel.view.needsDisplay = true
+        }
+    }
+
     func prepareForTermination() {
         isWaitingForInitialWindowProviderWarmup = false
         pendingRefreshWorkItem?.cancel()
@@ -382,6 +390,7 @@ final class TaskbarController: NSObject {
         TaskbarBadgeSampler.shared.onChange = nil
         TaskbarAudioSampler.shared.onChange = nil
         ChromeProfileStore.shared.onChange = nil
+        TaskbarBatteryMonitor.shared.onChange = nil
         ControlCenterLightsController.shared.stop()
         BatteryHistoryRecorder.shared.stop()
         stopObservingScreenChanges()
