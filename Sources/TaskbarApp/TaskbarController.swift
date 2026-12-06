@@ -287,6 +287,7 @@ final class TaskbarController: NSObject {
     private var menuItemContext: (screenID: UInt32, monitorID: String, item: TaskbarItem)?
     private var menuWidgetContext: (screenID: UInt32, monitorID: String, widgetID: TaskbarWidgetID)?
     private var menuScreenContext: UInt32?
+    private weak var batteryStatusMenuItem: NSMenuItem?
     private let commandFileURL = URL(fileURLWithPath: "/tmp/mikerosoft-taskbar-command")
 
     init(
@@ -360,7 +361,7 @@ final class TaskbarController: NSObject {
         TaskbarBadgeSampler.shared.onChange = { [weak self] in self?.scheduleRefreshSoon(after: 0) }
         TaskbarAudioSampler.shared.onChange = { [weak self] in self?.scheduleRefreshSoon(after: 0) }
         ChromeProfileStore.shared.onChange = { [weak self] in self?.scheduleRefreshSoon(after: 0) }
-        TaskbarBatteryMonitor.shared.onChange = { [weak self] in self?.repaintPanels() }
+        TaskbarBatteryMonitor.shared.onChange = { [weak self] in self?.handleBatteryMonitorChange() }
         _ = TaskbarBatteryMonitor.shared.snapshot()
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -374,9 +375,13 @@ final class TaskbarController: NSObject {
         log("taskbar ready")
     }
 
-    private func repaintPanels() {
+    private func handleBatteryMonitorChange() {
         for panel in panels.values {
             panel.view.needsDisplay = true
+        }
+        if let statusItem = batteryStatusMenuItem {
+            let state = TaskbarBatteryMonitor.shared.currentState
+            statusItem.title = batteryWidgetStatusText(snapshot: state.snapshot, isLoading: !state.hasRefreshed)
         }
     }
 
@@ -1101,15 +1106,16 @@ final class TaskbarController: NSObject {
 
     private func makeBatteryWidgetMenu(monitorID: String) -> NSMenu {
         let value = settings.values(for: monitorID).batteryWidget
-        let snapshot = TaskbarBatteryMonitor.shared.snapshot()
+        let state = TaskbarBatteryMonitor.shared.snapshotState()
         let menu = NSMenu(title: "Battery")
 
         let status = NSMenuItem(
-            title: batteryWidgetStatusText(snapshot: snapshot),
+            title: batteryWidgetStatusText(snapshot: state.snapshot, isLoading: !state.hasRefreshed),
             action: nil,
             keyEquivalent: ""
         )
         status.isEnabled = false
+        batteryStatusMenuItem = status
         menu.addItem(status)
         menu.addItem(.separator())
 

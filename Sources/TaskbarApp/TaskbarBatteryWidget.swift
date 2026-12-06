@@ -36,7 +36,7 @@ struct BatterySnapshot: Equatable {
         let remaining: Int?
         if details.isPluggedIn && details.isCharging {
             remaining = details.estimatedMinutesToFull
-        } else if !details.isPluggedIn || (details.batteryPowerWatts ?? 0) < -1 {
+        } else if !details.isPluggedIn || (details.batteryPowerWatts.map { $0 < -1 } ?? !details.isFullyCharged) {
             remaining = details.estimatedMinutesToEmpty
         } else {
             remaining = nil
@@ -129,6 +129,11 @@ private func currentPowerSourceBatterySnapshot() -> BatterySnapshot? {
     return nil
 }
 
+struct BatteryMonitorState: Equatable {
+    let snapshot: BatterySnapshot?
+    let hasRefreshed: Bool
+}
+
 final class TaskbarBatteryMonitor {
     static let shared = TaskbarBatteryMonitor(
         refreshInterval: 5,
@@ -158,6 +163,12 @@ final class TaskbarBatteryMonitor {
         }
     }
 
+    var currentState: BatteryMonitorState {
+        lock.lock()
+        defer { lock.unlock() }
+        return BatteryMonitorState(snapshot: cachedSnapshot, hasRefreshed: hasRefreshed)
+    }
+
     init(
         refreshInterval: TimeInterval = 5,
         backgroundQueue: DispatchQueue? = nil,
@@ -169,17 +180,21 @@ final class TaskbarBatteryMonitor {
     }
 
     func snapshot(now: Date = Date()) -> BatterySnapshot? {
+        snapshotState(now: now).snapshot
+    }
+
+    func snapshotState(now: Date = Date()) -> BatteryMonitorState {
         lock.lock()
         if hasRefreshed,
            let lastRefresh,
            now.timeIntervalSince(lastRefresh) < refreshInterval {
-            let cached = cachedSnapshot
+            let state = BatteryMonitorState(snapshot: cachedSnapshot, hasRefreshed: true)
             lock.unlock()
-            return cached
+            return state
         }
 
         if let backgroundQueue {
-            let cached = cachedSnapshot
+            let state = BatteryMonitorState(snapshot: cachedSnapshot, hasRefreshed: hasRefreshed)
             let shouldRefresh = !isRefreshing
             if shouldRefresh {
                 isRefreshing = true
@@ -191,23 +206,21 @@ final class TaskbarBatteryMonitor {
                     self?.completeBackgroundRefresh(startedAt: now)
                 }
             }
-            return cached
+            return state
         }
 
-        lock.unlock()
+        defer { lock.unlock() }
         let loaded = loader()
-        lock.lock()
         cachedSnapshot = loaded
         lastRefresh = now
         hasRefreshed = true
-        lock.unlock()
-        return loaded
+        return BatteryMonitorState(snapshot: loaded, hasRefreshed: true)
     }
 
     private func completeBackgroundRefresh(startedAt: Date) {
         let loaded = loader()
         lock.lock()
-        let changed = cachedSnapshot != loaded
+        let changed = !hasRefreshed || cachedSnapshot != loaded
         cachedSnapshot = loaded
         lastRefresh = startedAt
         hasRefreshed = true
@@ -703,8 +716,10 @@ func batteryWidgetColor(snapshot: BatterySnapshot?) -> NSColor {
     return batteryWidgetPresentation(snapshot: snapshot).accentColor
 }
 
-func batteryWidgetStatusText(snapshot: BatterySnapshot?) -> String {
-    guard let snapshot else { return "No internal battery detected" }
+func batteryWidgetStatusText(snapshot: BatterySnapshot?, isLoading: Bool = false) -> String {
+    guard let snapshot else {
+        return isLoading ? "Reading battery..." : "No internal battery detected"
+    }
 
     let state = batteryVisualState(for: snapshot)
     let stateLabel: String

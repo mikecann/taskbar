@@ -434,14 +434,20 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
     }
 
     func testBatteryMonitorRefreshesAsynchronouslyWithoutBlockingDrawPath() throws {
+        let queueKey = DispatchSpecificKey<Bool>()
         let queue = DispatchQueue(label: "test.battery-monitor.async")
+        queue.setSpecific(key: queueKey, value: true)
         let gate = DispatchSemaphore(value: 0)
         let started = expectation(description: "background loader started")
         let updated = expectation(description: "onChange notified")
 
         let monitor = TaskbarBatteryMonitor(refreshInterval: 5, backgroundQueue: queue) {
             started.fulfill()
-            gate.wait()
+            guard DispatchQueue.getSpecific(key: queueKey) == true else {
+                XCTFail("Expected loader to run on backgroundQueue, not inline on caller thread")
+                return nil
+            }
+            XCTAssertEqual(gate.wait(timeout: .now() + 2), .success)
             return BatterySnapshot(
                 percentage: 87,
                 isCharging: false,
@@ -456,18 +462,109 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
         }
 
         let t0 = Date(timeIntervalSince1970: 2_000)
-        // Must return immediately with nil while the loader is blocked on `gate`.
-        XCTAssertNil(monitor.snapshot(now: t0))
+        // Must return immediately with hasRefreshed == false while the loader is blocked on `gate`.
+        let initialState = monitor.snapshotState(now: t0)
+        XCTAssertNil(initialState.snapshot)
+        XCTAssertFalse(initialState.hasRefreshed)
+        XCTAssertEqual(
+            batteryWidgetStatusText(snapshot: initialState.snapshot, isLoading: !initialState.hasRefreshed),
+            "Reading battery..."
+        )
         wait(for: [started], timeout: 1.0)
         // Repeated reads while in flight must not block or start another load.
-        XCTAssertNil(monitor.snapshot(now: t0.addingTimeInterval(1)))
+        let whileInFlight = monitor.snapshotState(now: t0.addingTimeInterval(1))
+        XCTAssertNil(whileInFlight.snapshot)
+        XCTAssertFalse(whileInFlight.hasRefreshed)
 
         gate.signal()
         wait(for: [updated], timeout: 1.0)
 
-        let cached = try XCTUnwrap(monitor.snapshot(now: t0.addingTimeInterval(2)))
+        let cachedState = monitor.snapshotState(now: t0.addingTimeInterval(2))
+        XCTAssertTrue(cachedState.hasRefreshed)
+        let cached = try XCTUnwrap(cachedState.snapshot)
         XCTAssertEqual(cached.percentage, 87)
         XCTAssertEqual(batteryVisualState(for: cached), .pluggedInDraining)
+    }
+
+    func testBatteryMonitorNotifiesOnInitialNilLoadCompletion() {
+        let queue = DispatchQueue(label: "test.battery-monitor.nil-initial")
+        let updated = expectation(description: "onChange notified after initial nil load")
+
+        let monitor = TaskbarBatteryMonitor(refreshInterval: 5, backgroundQueue: queue) {
+            nil
+        }
+        monitor.onChange = {
+            updated.fulfill()
+        }
+
+        let initial = monitor.snapshotState(now: Date(timeIntervalSince1970: 3_000))
+        XCTAssertFalse(initial.hasRefreshed)
+        XCTAssertNil(initial.snapshot)
+
+        wait(for: [updated], timeout: 1.0)
+        XCTAssertTrue(monitor.currentState.hasRefreshed)
+        XCTAssertNil(monitor.currentState.snapshot)
+        XCTAssertEqual(
+            batteryWidgetStatusText(snapshot: monitor.currentState.snapshot, isLoading: !monitor.currentState.hasRefreshed),
+            "No internal battery detected"
+        )
+    }
+
+    func testSynchronousBatteryMonitorSerializesConcurrentCacheRefreshes() throws {
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let countLock = NSLock()
+        var loadCount = 0
+
+        let monitor = TaskbarBatteryMonitor(refreshInterval: 5) {
+            countLock.lock()
+            loadCount += 1
+            let currentLoad = loadCount
+            countLock.unlock()
+
+            if currentLoad == 1 {
+                firstStarted.signal()
+                XCTAssertEqual(releaseFirst.wait(timeout: .now() + 2), .success)
+            }
+            return BatterySnapshot(
+                percentage: 40 + currentLoad,
+                isCharging: false,
+                isPluggedIn: false,
+                timeRemainingMinutes: nil,
+                name: "Battery"
+            )
+        }
+
+        let t0 = Date(timeIntervalSince1970: 4_000)
+        let t1 = t0.addingTimeInterval(10)
+        var firstResult: BatterySnapshot?
+        var secondResult: BatterySnapshot?
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            firstResult = monitor.snapshot(now: t0)
+            group.leave()
+        }
+
+        XCTAssertEqual(firstStarted.wait(timeout: .now() + 2), .success)
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            secondResult = monitor.snapshot(now: t1)
+            group.leave()
+        }
+
+        // Give the second caller time to reach the monitor lock before releasing the first.
+        Thread.sleep(forTimeInterval: 0.05)
+        releaseFirst.signal()
+
+        XCTAssertEqual(group.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(try XCTUnwrap(firstResult).percentage, 41)
+        XCTAssertEqual(try XCTUnwrap(secondResult).percentage, 42)
+        // The earlier read must never overwrite the later cached snapshot.
+        XCTAssertEqual(try XCTUnwrap(monitor.snapshot(now: t1.addingTimeInterval(1))).percentage, 42)
+        XCTAssertEqual(loadCount, 2)
     }
 
     func testBatterySnapshotFromRegistryDetailsPreservesDrainingAndLowPowerState() throws {
@@ -496,6 +593,46 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(snapshot.batteryPowerWatts), -29.9, accuracy: 0.01)
         XCTAssertEqual(snapshot.timeRemainingMinutes, 100)
         XCTAssertEqual(batteryVisualState(for: snapshot), .pluggedInDraining)
+    }
+
+    func testBatterySnapshotFromRegistryPreservesTimeToEmptyWhenACWattageIsMissing() throws {
+        let drainingReading = BatteryRegistryReading(battery: [
+            "CurrentCapacity": 70,
+            "MaxCapacity": 100,
+            "IsCharging": false,
+            "ExternalConnected": true,
+            "FullyCharged": false,
+            "AvgTimeToEmpty": 95,
+            "AvgTimeToFull": 65535
+        ])
+        let drainingDetails = try XCTUnwrap(BatteryDetails(registry: drainingReading, isLowPowerMode: false))
+        let drainingSnapshot = BatterySnapshot(details: drainingDetails)
+
+        XCTAssertNil(drainingSnapshot.batteryPowerWatts)
+        XCTAssertEqual(drainingSnapshot.timeRemainingMinutes, 95)
+        XCTAssertEqual(batteryVisualState(for: drainingSnapshot), .pluggedInDraining)
+        XCTAssertEqual(batteryWidgetPresentation(snapshot: drainingSnapshot).subText, "DRAIN")
+        XCTAssertEqual(
+            batteryWidgetStatusText(snapshot: drainingSnapshot),
+            "70% - plugged in, still draining, 1h 35m remaining"
+        )
+
+        let unknownACReading = BatteryRegistryReading(battery: [
+            "CurrentCapacity": 70,
+            "MaxCapacity": 100,
+            "IsCharging": false,
+            "ExternalConnected": true,
+            "FullyCharged": false,
+            "AvgTimeToEmpty": 65535,
+            "AvgTimeToFull": 65535
+        ])
+        let unknownACDetails = try XCTUnwrap(BatteryDetails(registry: unknownACReading, isLowPowerMode: false))
+        let unknownACSnapshot = BatterySnapshot(details: unknownACDetails)
+
+        XCTAssertNil(unknownACSnapshot.batteryPowerWatts)
+        XCTAssertNil(unknownACSnapshot.timeRemainingMinutes)
+        XCTAssertEqual(batteryVisualState(for: unknownACSnapshot), .connectedToPower)
+        XCTAssertEqual(batteryWidgetStatusText(snapshot: unknownACSnapshot), "70% - connected to power")
     }
 
     func testBatteryPopoverAccentMatchesWidgetStates() throws {
@@ -613,6 +750,15 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
             samples.filter { max($0.r, $0.g, $0.b) > 0.2 }.count
         }
 
+        func countMatching(_ samples: [(r: CGFloat, g: CGFloat, b: CGFloat)], color: NSColor) throws -> Int {
+            let expected = try XCTUnwrap(color.usingColorSpace(.deviceRGB))
+            return samples.filter { pixel in
+                abs(pixel.r - expected.redComponent) < 0.2
+                    && abs(pixel.g - expected.greenComponent) < 0.2
+                    && abs(pixel.b - expected.blueComponent) < 0.2
+            }.count
+        }
+
         for (index, entry) in states.enumerated() {
             let y = view.bounds.height - 6 - CGFloat(index + 1) * rowHeight + (rowHeight - widgetHeight) / 2
             let rowRect = NSRect(x: 12, y: y, width: widgetWidth, height: widgetHeight)
@@ -623,26 +769,38 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
                 height: rowRect.height
             )
             let textX = iconRect.maxX + BatteryWidgetMetrics.iconTextGap
-            let textRect = NSRect(
+            let textWidth = rowRect.maxX - BatteryWidgetMetrics.horizontalPadding - textX
+            let primaryBand = NSRect(
+                x: textX,
+                y: rowRect.midY,
+                width: textWidth,
+                height: rowRect.height / 2
+            )
+            let subBand = NSRect(
                 x: textX,
                 y: rowRect.minY,
-                width: rowRect.maxX - BatteryWidgetMetrics.horizontalPadding - textX,
-                height: rowRect.height
+                width: textWidth,
+                height: rowRect.height / 2 - 2
             )
 
             let iconPixels = pixels(in: iconRect)
-            let textPixels = pixels(in: textRect)
+            let primaryPixels = pixels(in: primaryBand)
+            let subPixels = pixels(in: subBand)
             XCTAssertGreaterThan(countNonBackground(iconPixels), 20, "Row \(entry.0) icon was blank")
-            XCTAssertGreaterThan(countNonBackground(textPixels), 20, "Row \(entry.0) text was blank")
+            XCTAssertGreaterThan(countNonBackground(primaryPixels), 15, "Row \(entry.0) percentage label was blank")
+            XCTAssertGreaterThan(countNonBackground(subPixels), 10, "Row \(entry.0) secondary label was blank")
 
             let presentation = batteryWidgetPresentation(snapshot: entry.1)
-            let expected = try XCTUnwrap(presentation.accentColor.usingColorSpace(.deviceRGB))
-            let matchingAccent = iconPixels.filter { pixel in
-                abs(pixel.r - expected.redComponent) < 0.2
-                    && abs(pixel.g - expected.greenComponent) < 0.2
-                    && abs(pixel.b - expected.blueComponent) < 0.2
-            }.count
-            XCTAssertGreaterThan(matchingAccent, 10, "Row \(entry.0) did not render expected accent color")
+            XCTAssertGreaterThan(
+                try countMatching(iconPixels, color: presentation.accentColor),
+                10,
+                "Row \(entry.0) icon did not render expected accent color"
+            )
+            XCTAssertGreaterThan(
+                try countMatching(subPixels, color: presentation.subTextColor),
+                5,
+                "Row \(entry.0) secondary label did not render expected color"
+            )
 
             if presentation.glyph != .none {
                 let brightWhite = iconPixels.filter { $0.r > 0.85 && $0.g > 0.85 && $0.b > 0.85 }.count
