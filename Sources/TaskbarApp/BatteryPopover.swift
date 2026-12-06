@@ -601,6 +601,8 @@ func batteryPopoverAccent(details: BatteryDetails, status: BatteryPowerStatus) -
         return BatteryWidgetPalette.drainingOnPower
     case .onHold:
         return BatteryWidgetPalette.onHold
+    case .connectedToPower:
+        return BatteryWidgetPalette.normal
     case .onBattery:
         if details.percentage <= 20 {
             return BatteryWidgetPalette.lowBattery

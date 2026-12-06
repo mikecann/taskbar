@@ -513,18 +513,33 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
     func testSynchronousBatteryMonitorSerializesConcurrentCacheRefreshes() throws {
         let firstStarted = DispatchSemaphore(value: 0)
         let releaseFirst = DispatchSemaphore(value: 0)
-        let countLock = NSLock()
+        let secondAboutToCall = DispatchSemaphore(value: 0)
+        let secondEnteredLoader = DispatchSemaphore(value: 0)
+        let secondFinished = DispatchSemaphore(value: 0)
+        let stateLock = NSLock()
         var loadCount = 0
+        var activeLoads = 0
+        var maxConcurrentLoads = 0
 
         let monitor = TaskbarBatteryMonitor(refreshInterval: 5) {
-            countLock.lock()
+            stateLock.lock()
             loadCount += 1
+            activeLoads += 1
+            maxConcurrentLoads = max(maxConcurrentLoads, activeLoads)
             let currentLoad = loadCount
-            countLock.unlock()
+            stateLock.unlock()
+
+            defer {
+                stateLock.lock()
+                activeLoads -= 1
+                stateLock.unlock()
+            }
 
             if currentLoad == 1 {
                 firstStarted.signal()
                 XCTAssertEqual(releaseFirst.wait(timeout: .now() + 2), .success)
+            } else if currentLoad == 2 {
+                secondEnteredLoader.signal()
             }
             return BatterySnapshot(
                 percentage: 40 + currentLoad,
@@ -551,15 +566,23 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
 
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
+            secondAboutToCall.signal()
             secondResult = monitor.snapshot(now: t1)
+            secondFinished.signal()
             group.leave()
         }
 
-        // Give the second caller time to reach the monitor lock before releasing the first.
-        Thread.sleep(forTimeInterval: 0.05)
+        // Wait until the second caller is running on its thread before verifying it is blocked on the lock.
+        XCTAssertEqual(secondAboutToCall.wait(timeout: .now() + 2), .success)
+        let concurrentEntry = secondEnteredLoader.wait(timeout: .now() + 0.15)
+        if concurrentEntry == .success {
+            _ = secondFinished.wait(timeout: .now() + 1)
+        }
+        XCTAssertEqual(concurrentEntry, .timedOut, "Second synchronous caller entered loader while first was still running")
         releaseFirst.signal()
 
         XCTAssertEqual(group.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(maxConcurrentLoads, 1)
         XCTAssertEqual(try XCTUnwrap(firstResult).percentage, 41)
         XCTAssertEqual(try XCTUnwrap(secondResult).percentage, 42)
         // The earlier read must never overwrite the later cached snapshot.
@@ -607,6 +630,7 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
         ])
         let drainingDetails = try XCTUnwrap(BatteryDetails(registry: drainingReading, isLowPowerMode: false))
         let drainingSnapshot = BatterySnapshot(details: drainingDetails)
+        let drainingPopoverStatus = batteryPowerStatus(drainingDetails)
 
         XCTAssertNil(drainingSnapshot.batteryPowerWatts)
         XCTAssertEqual(drainingSnapshot.timeRemainingMinutes, 95)
@@ -615,6 +639,14 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
         XCTAssertEqual(
             batteryWidgetStatusText(snapshot: drainingSnapshot),
             "70% - plugged in, still draining, 1h 35m remaining"
+        )
+        XCTAssertEqual(drainingPopoverStatus.state, .chargerTooWeak)
+        XCTAssertEqual(drainingPopoverStatus.title, "Plugged in, still draining")
+        XCTAssertEqual(drainingPopoverStatus.timeValue, "1h 35m")
+        XCTAssertEqual(drainingPopoverStatus.timeCaption, "until empty")
+        XCTAssertEqual(
+            batteryPopoverAccent(details: drainingDetails, status: drainingPopoverStatus),
+            batteryWidgetPresentation(snapshot: drainingSnapshot).accentColor
         )
 
         let unknownACReading = BatteryRegistryReading(battery: [
@@ -628,11 +660,18 @@ final class TaskbarBatteryWidgetTests: XCTestCase {
         ])
         let unknownACDetails = try XCTUnwrap(BatteryDetails(registry: unknownACReading, isLowPowerMode: false))
         let unknownACSnapshot = BatterySnapshot(details: unknownACDetails)
+        let unknownACPopoverStatus = batteryPowerStatus(unknownACDetails)
 
         XCTAssertNil(unknownACSnapshot.batteryPowerWatts)
         XCTAssertNil(unknownACSnapshot.timeRemainingMinutes)
         XCTAssertEqual(batteryVisualState(for: unknownACSnapshot), .connectedToPower)
         XCTAssertEqual(batteryWidgetStatusText(snapshot: unknownACSnapshot), "70% - connected to power")
+        XCTAssertEqual(unknownACPopoverStatus.state, .connectedToPower)
+        XCTAssertEqual(unknownACPopoverStatus.title, "Connected to power")
+        XCTAssertEqual(
+            batteryPopoverAccent(details: unknownACDetails, status: unknownACPopoverStatus),
+            batteryWidgetPresentation(snapshot: unknownACSnapshot).accentColor
+        )
     }
 
     func testBatteryPopoverAccentMatchesWidgetStates() throws {

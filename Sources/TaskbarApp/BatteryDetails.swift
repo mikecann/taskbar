@@ -253,6 +253,7 @@ enum BatteryPowerState: Equatable {
     case charging
     case chargerTooWeak
     case onHold
+    case connectedToPower
     case full
 }
 
@@ -265,7 +266,9 @@ struct BatteryPowerStatus: Equatable {
 }
 
 func batteryPowerStatus(_ details: BatteryDetails) -> BatteryPowerStatus {
-    let batteryWatts = details.batteryPowerWatts ?? (details.amperage ?? 0) * (details.voltage ?? 0)
+    let measuredBatteryWatts: Double? = details.batteryPowerWatts
+        ?? details.amperage.flatMap { amps in details.voltage.map { amps * $0 } }
+    let batteryWatts = measuredBatteryWatts ?? 0
     let emptyTime = details.estimatedMinutesToEmpty.map(formattedBatteryDuration) ?? "--"
 
     guard details.isPluggedIn else {
@@ -299,21 +302,62 @@ func batteryPowerStatus(_ details: BatteryDetails) -> BatteryPowerStatus {
         )
     }
 
-    if batteryWatts < -1 {
-        var explanation = details.adapter.map { "The \($0.watts) W charger can't keep up." } ?? "The charger can't keep up."
-        if let load = details.systemLoadWatts {
-            explanation += " The Mac is using \(formattedBatteryWatts(load)), so the battery covers the other \(formattedBatteryWatts(batteryWatts))."
+    if let measuredBatteryWatts {
+        if measuredBatteryWatts < -1 {
+            var explanation = details.adapter.map { "The \($0.watts) W charger can't keep up." } ?? "The charger can't keep up."
+            if let load = details.systemLoadWatts {
+                explanation += " The Mac is using \(formattedBatteryWatts(load)), so the battery covers the other \(formattedBatteryWatts(measuredBatteryWatts))."
+            }
+            return BatteryPowerStatus(
+                state: .chargerTooWeak,
+                title: "Plugged in, still draining",
+                explanation: explanation,
+                timeValue: emptyTime,
+                timeCaption: "until empty"
+            )
         }
+
+        if details.isFullyCharged || details.percentage >= 100 {
+            return BatteryPowerStatus(
+                state: .full,
+                title: "Fully charged",
+                explanation: details.systemLoadWatts.map { "Running on the charger, using \(formattedBatteryWatts($0))." },
+                timeValue: "Full",
+                timeCaption: "on power"
+            )
+        }
+
+        return BatteryPowerStatus(
+            state: .onHold,
+            title: "Plugged in, not charging",
+            explanation: "macOS is holding the charge here, usually Optimised Battery Charging or a charge limit.",
+            timeValue: "Paused",
+            timeCaption: "on power"
+        )
+    }
+
+    if details.isFullyCharged {
+        return BatteryPowerStatus(
+            state: .full,
+            title: "Fully charged",
+            explanation: details.systemLoadWatts.map { "Running on the charger, using \(formattedBatteryWatts($0))." },
+            timeValue: "Full",
+            timeCaption: "on power"
+        )
+    }
+
+    if let minutes = details.estimatedMinutesToEmpty, minutes > 0 {
+        let explanation = details.adapter.map { "The \($0.watts) W charger can't keep up." } ?? "The charger can't keep up."
         return BatteryPowerStatus(
             state: .chargerTooWeak,
             title: "Plugged in, still draining",
             explanation: explanation,
-            timeValue: emptyTime,
+            timeValue: formattedBatteryDuration(minutes: minutes),
             timeCaption: "until empty"
         )
     }
 
-    if details.isFullyCharged || details.percentage >= 100 {
+    if details.percentage >= 100 {
         return BatteryPowerStatus(
             state: .full,
             title: "Fully charged",
@@ -324,10 +368,10 @@ func batteryPowerStatus(_ details: BatteryDetails) -> BatteryPowerStatus {
     }
 
     return BatteryPowerStatus(
-        state: .onHold,
-        title: "Plugged in, not charging",
-        explanation: "macOS is holding the charge here, usually Optimised Battery Charging or a charge limit.",
-        timeValue: "Paused",
+        state: .connectedToPower,
+        title: "Connected to power",
+        explanation: details.systemLoadWatts.map { "Running on the charger, using \(formattedBatteryWatts($0))." },
+        timeValue: "--",
         timeCaption: "on power"
     )
 }
