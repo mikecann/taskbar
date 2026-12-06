@@ -184,8 +184,18 @@ final class BatteryPopoverView: NSView {
     }
 
     private func drawHeader() {
-        let iconRect = NSRect(x: 24, y: 27, width: 26, height: 14)
-        drawBatteryGlyph(percentage: details?.percentage ?? 0, color: primaryTextColor, in: iconRect)
+        let iconRect = NSRect(x: 24, y: 27, width: 27, height: 14)
+        if let details {
+            let presentation = batteryWidgetPresentation(snapshot: BatterySnapshot(details: details))
+            drawBatteryIcon(
+                percentage: details.percentage,
+                glyph: presentation.glyph,
+                color: presentation.accentColor,
+                in: iconRect
+            )
+        } else {
+            drawBatteryIcon(percentage: 0, glyph: .none, color: primaryTextColor, in: iconRect)
+        }
         drawText("Battery", in: NSRect(x: 0, y: 18, width: bounds.width, height: 32), size: 24, weight: .semibold, color: .white, alignment: .center)
     }
 
@@ -533,19 +543,6 @@ final class BatteryPopoverView: NSView {
         value.stroke()
     }
 
-    private func drawBatteryGlyph(percentage: Int, color: NSColor, in rect: NSRect) {
-        let geometry = batteryIconGeometry(in: rect, percentage: percentage)
-        let body = NSBezierPath(roundedRect: geometry.bodyRect.insetBy(dx: 0.6, dy: 0.6), xRadius: 3, yRadius: 3)
-        body.lineWidth = 1.2
-        color.setStroke()
-        body.stroke()
-        color.setFill()
-        NSBezierPath(roundedRect: geometry.terminalRect, xRadius: 1, yRadius: 1).fill()
-        if geometry.fillRect.width > 0 {
-            NSBezierPath(roundedRect: geometry.fillRect, xRadius: 1.5, yRadius: 1.5).fill()
-        }
-    }
-
     private func withClip(_ rect: NSRect, _ body: () -> Void) {
         NSGraphicsContext.current?.saveGraphicsState()
         NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).addClip()
@@ -599,13 +596,19 @@ final class BatteryPopoverView: NSView {
 func batteryPopoverAccent(details: BatteryDetails, status: BatteryPowerStatus) -> NSColor {
     switch status.state {
     case .charging, .full:
-        return NSColor(calibratedRed: 0.28, green: 0.84, blue: 0.39, alpha: 1)
+        return BatteryWidgetPalette.charging
     case .chargerTooWeak:
-        return NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.25, alpha: 1)
-    case .onBattery, .onHold:
-        return details.percentage <= 20
-            ? NSColor(calibratedRed: 1.0, green: 0.30, blue: 0.26, alpha: 1)
-            : NSColor(calibratedWhite: 0.92, alpha: 1)
+        return BatteryWidgetPalette.drainingOnPower
+    case .onHold:
+        return BatteryWidgetPalette.onHold
+    case .onBattery:
+        if details.percentage <= 20 {
+            return BatteryWidgetPalette.lowBattery
+        }
+        if details.isLowPowerMode {
+            return BatteryWidgetPalette.lowPowerMode
+        }
+        return BatteryWidgetPalette.normal
     }
 }
 
