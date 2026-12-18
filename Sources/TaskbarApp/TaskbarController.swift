@@ -28,6 +28,34 @@ func launchRecordItWhenStudioTurnsOn(_ isStudioEnabled: Bool) {
     }
 }
 
+let calenbearBundleIdentifier = "app.mikecann.calenbear"
+let appleCalendarBundleIdentifier = "com.apple.iCal"
+
+/// Clicking the clock opens Calenbear (github.com/mikecann/calenbear) if it's
+/// installed, otherwise Apple's Calendar.
+func calendarAppURLForClockClick(
+    appURLForBundleIdentifier: (String) -> URL? = {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+    }
+) -> URL? {
+    appURLForBundleIdentifier(calenbearBundleIdentifier)
+        ?? appURLForBundleIdentifier(appleCalendarBundleIdentifier)
+}
+
+func openCalendarFromClock() {
+    guard let appURL = calendarAppURLForClockClick() else {
+        log("Clock click: no calendar app found")
+        return
+    }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = true
+    NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, error in
+        if let error {
+            log("Clock click: opening \(appURL.lastPathComponent) failed: \(error.localizedDescription)")
+        }
+    }
+}
+
 final class TaskbarPanel {
     let screenID: UInt32
     let monitorID: String
@@ -724,7 +752,9 @@ final class TaskbarController: NSObject {
                 of: view
             ) { _ in BatteryPopoverViewController() }
         case .dateTime:
-            break
+            closeStatsPopover()
+            closeStudioControls()
+            openCalendarFromClock()
         }
     }
 

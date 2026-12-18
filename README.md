@@ -124,7 +124,9 @@ monitor's widget override pages under that monitor. Disabled widgets remain
 visible in settings so they can be turned back on.
 
 Date & Time uses menu-bar-style text and can show or hide the date, day of week,
-seconds, and 24-hour time independently per monitor.
+seconds, and 24-hour time independently per monitor. Clicking it opens
+[Calenbear](https://github.com/mikecann/calenbear) if you have it, otherwise
+Apple's Calendar.
 
 Battery reads the Mac's internal battery through the native IOKit power-source
 API. Its wide battery outline fills continuously to the exact percentage and
