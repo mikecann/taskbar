@@ -27,4 +27,18 @@ final class TaskbarWindowlessAppTests: XCTestCase {
         XCTAssertTrue(taskbarWindowlessApps([app], representedPIDs: [42]).isEmpty)
         XCTAssertEqual(taskbarWindowlessApps([app], representedPIDs: []).count, 1)
     }
+
+    // macOS sometimes lists old copies of an app whose processes are long gone (on 21 Dec 2026,
+    // eleven dead MessageBear pids from earlier days came back at once and each got a button).
+    func testAppsWhoseProcessHasExitedDoNotGetWindowlessButtons() {
+        let live = TaskbarRunningApp(name: "MessageBear", pid: 42, bundleID: "co.cannstudios.messagebear", appPath: "/Applications/MessageBear.app")
+        let dead = TaskbarRunningApp(name: "MessageBear", pid: 7, bundleID: "co.cannstudios.messagebear", appPath: "/Applications/MessageBear.app")
+        let apps = taskbarWindowlessApps([live, dead], representedPIDs: [], isProcessAlive: { $0 == 42 })
+        XCTAssertEqual(apps.map(\.pid), [42])
+    }
+
+    func testProcessAliveCheckSeesThisProcessAndNotAnUnusedPID() {
+        XCTAssertTrue(isProcessAlive(getpid()))
+        XCTAssertFalse(isProcessAlive(99_999_999))
+    }
 }

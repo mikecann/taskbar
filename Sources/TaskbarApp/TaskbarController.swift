@@ -523,7 +523,7 @@ final class TaskbarController: NSObject {
             return TaskbarRunningApp(name: app.localizedName ?? url.deletingPathExtension().lastPathComponent,
                                      pid: app.processIdentifier, bundleID: app.bundleIdentifier ?? "", appPath: url.path)
         }
-        let windowlessApps = taskbarWindowlessApps(runningApps, representedPIDs: representedPIDs)
+        let windowlessApps = taskbarWindowlessApps(runningApps, representedPIDs: representedPIDs, isProcessAlive: isProcessAlive)
         let audioPIDs = TaskbarAudioSampler.shared.snapshot()
         audioPauseRequestedAt = audioPauseRequestedAt.filter { audioPIDs.contains($0.key) }
         let agentAudioItems = taskbarAgentAudioItems(

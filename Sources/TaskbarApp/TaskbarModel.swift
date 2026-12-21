@@ -80,8 +80,20 @@ struct TaskbarRunningApp {
     let appPath: String
 }
 
-func taskbarWindowlessApps(_ apps: [TaskbarRunningApp], representedPIDs: Set<pid_t>) -> [TaskbarRunningApp] {
-    apps.filter { !representedPIDs.contains($0.pid) }
+/// macOS sometimes lists old copies of an app whose processes are long gone, as regular apps,
+/// so they would each get a windowless button (eleven dead MessageBears at once, 21 Dec 2026).
+func taskbarWindowlessApps(
+    _ apps: [TaskbarRunningApp],
+    representedPIDs: Set<pid_t>,
+    isProcessAlive: (pid_t) -> Bool = { _ in true }
+) -> [TaskbarRunningApp] {
+    apps.filter { !representedPIDs.contains($0.pid) && isProcessAlive($0.pid) }
+}
+
+/// Whether a process with this pid exists. EPERM still means it exists, just not ours.
+func isProcessAlive(_ pid: pid_t) -> Bool {
+    guard pid > 0 else { return false }
+    return kill(pid, 0) == 0 || errno == EPERM
 }
 
 struct TaskbarItem: Equatable {
